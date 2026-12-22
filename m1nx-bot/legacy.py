@@ -95,21 +95,25 @@ class LegacyAdminClient:
             raise LegacyError("Legacy admin session unavailable")
         return match.group(1)
 
+    def _login_response(self) -> str:
+        return self._request(
+            "POST",
+            {"form_type": "login", "password": self._password},
+        )
+
     def _page(self, force: bool = False) -> str:
         if self._page_html is not None and not force:
             return self._page_html
         if not self._logged_in:
-            self._request(
-                "POST",
-                {"form_type": "login", "password": self._password},
-            )
-        html = self._request("GET")
-        if "csrf_token" not in html:
-            self._request(
-                "POST",
-                {"form_type": "login", "password": self._password},
-            )
+            html = self._login_response()
+            if "csrf_token" not in html:
+                html = self._request("GET")
+        else:
             html = self._request("GET")
+        if "csrf_token" not in html:
+            html = self._login_response()
+            if "csrf_token" not in html:
+                html = self._request("GET")
         self._logged_in = True
         self._page_html = html
         return html

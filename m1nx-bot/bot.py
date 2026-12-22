@@ -4,6 +4,7 @@ import argparse
 import logging
 import os
 import sys
+import threading
 import time
 
 import github_state
@@ -106,12 +107,23 @@ def process_available_updates(
         if isinstance(update_id, bool) or not isinstance(update_id, int):
             continue
         callback_id = _callback_id_from_update(update)
+        callback_thread = None
         if callback_id is not None:
-            try:
-                telegram.answer_callback_query(callback_id)
-            except TelegramError:
-                LOGGER.warning("answer_callback_query failed update=%s", update_id)
+            def _answer_callback(cb_id=callback_id, uid=update_id):
+                try:
+                    telegram.answer_callback_query(cb_id)
+                except TelegramError:
+                    LOGGER.warning(
+                        "answer_callback_query failed update=%s", uid
+                    )
+
+            callback_thread = threading.Thread(
+                target=_answer_callback, name="answer-callback", daemon=True
+            )
+            callback_thread.start()
         reply = service.handle_update(update)
+        if callback_thread is not None:
+            callback_thread.join()
         if reply is not None:
             chat_id = _chat_id_from_update(update)
             if chat_id is not None:

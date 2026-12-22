@@ -69,21 +69,25 @@ class LiveAdminClient:
             raise LiveTimeout("Live admin request timed out or connection failed")
         return raw.decode("utf-8", "replace")
 
+    def _login_response(self) -> str:
+        return self._request(
+            "POST",
+            {"password": self._password, "admin_login": "1"},
+        )
+
     def _page(self, force: bool = False) -> str:
         if self._page_html is not None and not force:
             return self._page_html
         if not self._logged_in:
-            self._request(
-                "POST",
-                {"password": self._password, "admin_login": "1"},
-            )
-        html = self._request("GET")
-        if "key_id" not in html:
-            self._request(
-                "POST",
-                {"password": self._password, "admin_login": "1"},
-            )
+            html = self._login_response()
+            if "key_id" not in html:
+                html = self._request("GET")
+        else:
             html = self._request("GET")
+        if "key_id" not in html:
+            html = self._login_response()
+            if "key_id" not in html:
+                html = self._request("GET")
         self._logged_in = True
         self._page_html = html
         return html
