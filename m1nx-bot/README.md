@@ -1,18 +1,41 @@
 # M1NX owner Telegram bot
 
-Owner-only Telegram bot that creates custom M1NX keys on the live site through the existing bot API at `https://m1nxvip.site/112244.php?bot_api=1`. It uses Python 3 standard library and SQLite only. The owner creates keys in Telegram and sends them to users manually.
+Telegram bot that creates and manages M1NX license keys for one owner. It talks to the live site only over outbound HTTPS. The code uses the Python 3 standard library and SQLite, with no third-party packages.
 
-## Security first
+A key created with the bot works in both places at once. The bot writes it to the live database through the bot API at `https://m1nxvip.site/112244.php?bot_api=1` and to the legacy panel at `https://m1nxvip.site/1122.php`, so existing M1NX apps accept it. Key actions (extend, devices, reset devices, toggle, delete) update both systems.
 
-Never paste Telegram tokens, live bot API keys, or issued keys into chat, issue trackers, or the repository.
+## How access works
 
-Create a fresh BotFather token and a fresh live bot API key. Revoke any credentials that were exposed earlier. The config file must be owned by you and must have mode `0600`; the bot refuses to start otherwise.
+Only Telegram IDs listed in `TELEGRAM_ADMIN_IDS` are owners. The owner can appoint more admins from inside the bot. Every message and button press from anyone else is ignored, with no reply and no API call.
 
-The bot rejects unlimited devices. It also refuses a `/new` request when the device count is `0`, negative, or above the configured maximum.
+Owners are listed in the config file and always keep access. Bot admins live in the bot database and can use every key feature. Only config owners can add or remove admins.
+
+## What the bot can do
+
+The main menu has buttons for everything. No command typing is required.
+
+- New key: pick a duration and a device count from preset buttons. The reply shows the key with a one-click Copy key button.
+- My keys: shows active keys only, soonest expiry first. Deleted and expired keys do not appear.
+- Per key: copy, extend, change max devices, reset devices, toggle on/off, delete. Delete asks for confirmation.
+- Manage all: extend, change devices, reset devices, toggle or delete every active key. Up to 25 active keys per bulk run. Reset all, toggle all and delete all ask for confirmation.
+- Clean up: deletes expired keys from both systems and removes deleted and expired rows from the bot database.
+- Admins: list admins, add one, or remove one.
+
+Cleanup also runs on its own. At startup, and every 30 minutes after that, the bot removes local rows that expired or were deleted more than 24 hours ago. Auto cleanup makes no network calls.
+
+Text commands remain available: `/start`, `/help`, `/new <duration> [max_devices]`, `/keys [limit]`, `/delete <key>`, `/cleanup`, `/admins`, `/addadmin <user_id>`, `/removeadmin <user_id>`.
+
+Duration accepts hours (`24`, `24h`) or days (`7d`). Max devices defaults to `1`. The bot refuses `0`, negative values, and values above `BOT_MAX_DEVICES`.
+
+The bot can also take an admin from a forwarded message. Forward any message from that user to the bot while you are an owner, and it offers an Add as admin button.
+
+## Timeout rule
+
+If a live or legacy request times out, the bot reports that the outcome is unknown and does not retry. It says which panel to check before trying again. A timeout leaves the update marked unknown so the same request never runs twice.
 
 ## Setup
 
-Create the config directory and file:
+The config file must be a regular file you own with mode `0600`. The bot refuses to start otherwise.
 
 ```bash
 mkdir -p ~/.config/m1nx-bot
@@ -20,50 +43,62 @@ $EDITOR ~/.config/m1nx-bot/config.env
 chmod 600 ~/.config/m1nx-bot/config.env
 ```
 
-Use placeholders replaced with your fresh values:
+Fill it with fresh values:
 
 ```env
 TELEGRAM_BOT_TOKEN=123456:REPLACE_WITH_FRESH_BOTFATHER_TOKEN
 TELEGRAM_ADMIN_IDS=123456789
 LIVE_BOT_API_KEY=REPLACE_WITH_FRESH_LIVE_BOT_API_KEY
+LEGACY_ADMIN_PASSWORD=REPLACE_WITH_LEGACY_PANEL_PASSWORD
+LIVE_ADMIN_PASSWORD=REPLACE_WITH_LIVE_PANEL_PASSWORD
 LIVE_API_URL=https://m1nxvip.site/112244.php?bot_api=1
 BOT_MAX_DURATION_HOURS=8760
 BOT_MAX_DEVICES=100
 BOT_REQUEST_TIMEOUT=20
 ```
 
-`TELEGRAM_ADMIN_IDS` accepts comma-separated numeric Telegram user IDs. Other users receive `Not authorized.`
+`TELEGRAM_ADMIN_IDS` takes comma-separated numeric Telegram user IDs.
 
-Validate the config without contacting Telegram or live:
-
-```bash
-python3 bot.py --init-only --config ~/.config/m1nx-bot/config.env --data-dir ~/.local/share/m1nx-bot
-```
-
-Start the bot:
+Check the config without touching Telegram or the site:
 
 ```bash
-python3 bot.py --config ~/.config/m1nx-bot/config.env --data-dir ~/.local/share/m1nx-bot
+python3 m1nx-bot/bot.py --init-only --config ~/.config/m1nx-bot/config.env --data-dir ~/.local/share/m1nx-bot
 ```
 
-Run one polling pass and exit:
+Run one poll and exit:
 
 ```bash
-python3 bot.py --once --config ~/.config/m1nx-bot/config.env --data-dir ~/.local/share/m1nx-bot
+python3 m1nx-bot/bot.py --once --config ~/.config/m1nx-bot/config.env --data-dir ~/.local/share/m1nx-bot
 ```
 
-The bot makes outbound HTTPS long-polling connections to Telegram and HTTPS requests to live. It opens no inbound port. Do not expose the live bot API URL publicly.
+Run the long-polling bot:
 
-## Telegram commands
+```bash
+python3 m1nx-bot/bot.py --config ~/.config/m1nx-bot/config.env --data-dir ~/.local/share/m1nx-bot
+```
 
-- `/help` or `/start`: show commands and limits.
-- `/new <duration> [max_devices]`: create a key on live. Duration accepts plain hours, hours with `h`, or days with `d`, for example `24`, `24h`, or `7d`. `max_devices` defaults to `1`.
-- `/keys [limit]`: list recent keys issued by this bot, newest first, with limit `1` to `30`.
-- `/delete <key>`: delete a key created by this bot.
+The bot opens no inbound port. It stores its SQLite database, log file and PID file in the data directory.
 
-## Timeout rule
+## GitHub Actions
 
-If live times out during `/new` or `/delete`, the bot reports that the outcome is unknown. The request is not retried automatically. Check the live admin panel and use `/keys` before trying again.
+The workflow `.github/workflows/m1nx-bot.yml` runs the bot on a GitHub-hosted runner. A job stays up for up to 350 minutes, and the concurrency group starts the next job when the runner ends. A scheduled run starts every 5 minutes, and a manual `workflow_dispatch` starts one at once.
+
+Add these repository secrets under Settings, Secrets and variables, Actions:
+
+- `TELEGRAM_BOT_TOKEN`
+- `TELEGRAM_ADMIN_IDS`
+- `LIVE_BOT_API_KEY`
+- `LEGACY_ADMIN_PASSWORD`
+- `LIVE_ADMIN_PASSWORD`
+- `STATE_ENCRYPTION_KEY`, at least 32 characters, for example from `python3 -c "import secrets; print(secrets.token_hex(32))"`
+
+The workflow builds a temporary `0600` config from the secrets, checks it, runs one poll, then starts the bot with `--github-state`.
+
+With `--github-state` the bot encrypts its SQLite database before uploading it to `state/bot-state.enc` through the GitHub Contents API. The file holds the key records, the admin list and the Telegram offset. Local state changes are batched and uploaded once per update, after the reply is sent. Because only the encrypted blob goes to the repository, the repository can stay public: tokens and the encryption key stay in Actions Secrets.
+
+Do not delete `state/bot-state.enc` while keys are live. Changing `STATE_ENCRYPTION_KEY` makes the old state unreadable, so keep the key somewhere safe.
+
+GitHub can disable scheduled workflows in public repositories after 60 days without repository activity. Re-enable the workflow if that happens.
 
 ## Tests
 
@@ -74,27 +109,12 @@ python3 -m unittest discover -s tests
 
 All tests use local mocks and loopback HTTP. They make no production calls.
 
-## Deployment
+## Repository layout
 
-### Local host or VM
+- `m1nx-bot/`: bot source and tests
+- `state/bot-state.enc`: encrypted bot database written by the workflow
+- `.github/workflows/m1nx-bot.yml`: runner workflow
 
-Keep the bot online on the phone or a private VM. A process manager or `nohup` can keep it running. The bot stores its SQLite database, private log, and PID file in the data directory.
+## Security
 
-### GitHub Actions
-
-The workflow at `.github/workflows/m1nx-bot.yml` runs the bot on GitHub-hosted runners every 5 minutes. A job runs for up to 350 minutes, and the concurrency group starts the next queued job when the runner stops. Jobs that start early poll Telegram and can process updates immediately.
-
-Add these repository secrets under Settings, Secrets and variables, Actions:
-
-- `TELEGRAM_BOT_TOKEN`: fresh token from BotFather.
-- `TELEGRAM_ADMIN_IDS`: comma-separated numeric owner IDs.
-- `LIVE_BOT_API_KEY`: fresh key for the live bot API.
-- `STATE_ENCRYPTION_KEY`: random key of at least 32 characters, for example output of `python3 -c "import secrets; print(secrets.token_hex(32))"`.
-
-The workflow writes a temporary `0600` config file from the secrets, validates it, runs one polling pass, then starts the long-running bot with `--github-state`.
-
-With `--github-state`, the bot encrypts its SQLite state before uploading `state/bot-state.enc` through the GitHub Contents API. The state file contains the issued key list and Telegram update offset, so it must stay persistent between jobs. The SQLite database itself is never uploaded. The repository may be public because only encrypted state is committed; tokens and the encryption key remain in GitHub Actions Secrets and are masked in logs.
-
-Each state mutation uploads a new encrypted version. Do not delete the repository or `state/bot-state.enc` while keys are live. Changing `STATE_ENCRYPTION_KEY` makes the existing state unreadable; keep the key safe and persistent.
-
-GitHub may disable scheduled workflows in public repositories after 60 days without repository activity. Re-enable the workflow if that happens.
+Never commit Telegram tokens, API keys, admin passwords, the encryption key, or issued keys. Keep them in GitHub Secrets or the private local config. Revoke any credential that has been pasted into chat or committed by mistake.
