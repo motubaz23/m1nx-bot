@@ -22,6 +22,7 @@ BASE_ENV = {
     "TELEGRAM_BOT_TOKEN": "123456:telegram-secret-token",
     "TELEGRAM_ADMIN_IDS": "123",
     "LIVE_BOT_API_KEY": "live-secret-api-key-123",
+    "LEGACY_ADMIN_PASSWORD": "legacy-secret-password-123",
     "LIVE_API_URL": "https://m1nxvip.site/112244.php?bot_api=1",
     "BOT_MAX_DURATION_HOURS": "8760",
     "BOT_MAX_DEVICES": "100",

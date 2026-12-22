@@ -10,6 +10,7 @@ import github_state
 from commands import UNAUTHORIZED_REPLY, BotService
 from config import Config, ConfigError, load_config
 from github_state import StateSyncError
+from legacy import LegacyAdminClient
 from live import LiveClient
 from store import Store
 from telegram import TelegramClient, TelegramError
@@ -214,12 +215,17 @@ def main(argv: list[str] | None = None) -> int:
                 config.live_bot_api_key,
                 request_timeout=config.request_timeout,
             )
+            legacy_client = LegacyAdminClient(
+                "https://m1nxvip.site/1122.php",
+                config.legacy_admin_password,
+                request_timeout=config.request_timeout,
+            )
         except Exception:
             logger.error("startup configuration failed")
             print("Bot startup failed.", file=sys.stderr)
             return 2
 
-        service = BotService(config, store, live_client)
+        service = BotService(config, store, live_client, legacy_client)
 
         if args.once:
             try:

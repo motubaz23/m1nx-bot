@@ -6,6 +6,7 @@ import re
 import secrets
 
 from config import Config
+from legacy import LegacyError, LegacyTimeout
 from live import LiveError, LiveTimeout
 from store import Store
 
@@ -139,10 +140,11 @@ def _extract_update(update: dict):
 
 
 class BotService:
-    def __init__(self, config: Config, store: Store, live):
+    def __init__(self, config: Config, store: Store, live, legacy=None):
         self.config = config
         self.store = store
         self.live = live
+        self.legacy = legacy
 
     def recover_pending(self) -> list[tuple[int, str]]:
         rows = self.store.recover_pending_updates()
@@ -207,6 +209,21 @@ class BotService:
             return "Usage: /new <duration> [max_devices]\n{}".format(exc)
 
         candidate = generate_candidate_key()
+        if self.legacy is not None:
+            try:
+                self.legacy.create_key(candidate, hours, devices, note="Telegram bot")
+            except LegacyTimeout:
+                self.store.mark_update_unknown(update_id, "legacy timeout")
+                LOGGER.warning("update=%s action=new outcome=legacy_timeout", update_id)
+                return (
+                    "Legacy admin request timed out; a key may have been created "
+                    "there. Check legacy admin before retrying."
+                )
+            except LegacyError:
+                self.store.mark_update_done(update_id)
+                LOGGER.warning("update=%s action=new outcome=legacy_error", update_id)
+                return "Legacy admin error. No key recorded."
+
         try:
             result = self.live.create_key(candidate, hours, devices)
         except LiveTimeout:
@@ -217,6 +234,14 @@ class BotService:
                 "Check live admin before retrying. Use /keys to see recorded keys."
             )
         except LiveError:
+            if self.legacy is not None:
+                try:
+                    self.legacy.delete_key(candidate)
+                except (LegacyError, LegacyTimeout):
+                    LOGGER.warning(
+                        "update=%s action=new outcome=legacy_rollback_failed",
+                        update_id,
+                    )
             self.store.mark_update_done(update_id)
             LOGGER.warning("update=%s action=new outcome=live_error", update_id)
             return "Live API error. No key recorded."
@@ -229,7 +254,7 @@ class BotService:
         self.store.mark_update_done(update_id)
         LOGGER.info("update=%s action=new outcome=created", update_id)
         lines = [
-            "Key created on live.",
+            "Key created on live. Works in existing apps.",
             "Key: {}".format(key_name),
             "Duration: {} hours".format(_format_number(hours)),
             "Max devices: {}".format(devices),
@@ -277,6 +302,24 @@ class BotService:
         if record["deleted_at"] is not None:
             self.store.mark_update_done(update_id)
             return "Key already deleted."
+        if self.legacy is not None:
+            try:
+                self.legacy.delete_key(key_name)
+            except LegacyTimeout:
+                self.store.mark_update_unknown(update_id, "legacy timeout")
+                LOGGER.warning(
+                    "update=%s action=delete outcome=legacy_timeout", update_id
+                )
+                return (
+                    "Legacy admin request timed out; deletion may have completed "
+                    "there. Check legacy admin before retrying."
+                )
+            except LegacyError:
+                self.store.mark_update_done(update_id)
+                LOGGER.warning(
+                    "update=%s action=delete outcome=legacy_error", update_id
+                )
+                return "Legacy admin error. Key not deleted."
         try:
             self.live.delete_key(key_name)
         except LiveTimeout:

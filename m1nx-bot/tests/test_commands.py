@@ -5,6 +5,7 @@ import unittest
 
 import commands
 import config
+import legacy
 import live
 import store
 
@@ -26,6 +27,26 @@ class FakeLive:
             "key_name": self.returned_key,
             "expires_formatted": self.expires_formatted,
         }
+
+    def delete_key(self, key_name):
+        self.delete_calls.append(key_name)
+        if self.delete_error is not None:
+            raise self.delete_error
+        return {"success": True, "deleted_key": key_name}
+
+
+class FakeLegacy:
+    def __init__(self):
+        self.create_calls = []
+        self.delete_calls = []
+        self.create_error = None
+        self.delete_error = None
+
+    def create_key(self, key_name, duration_hours, max_devices, note="Telegram bot"):
+        self.create_calls.append((key_name, duration_hours, max_devices))
+        if self.create_error is not None:
+            raise self.create_error
+        return {"success": True, "key_name": key_name}
 
     def delete_key(self, key_name):
         self.delete_calls.append(key_name)
@@ -96,13 +117,17 @@ class BotServiceTest(unittest.TestCase):
         self.store = store.Store(os.path.join(self.tmp.name, "bot.sqlite"))
         self.addCleanup(self.store.close)
         self.live = FakeLive()
+        self.legacy = FakeLegacy()
         self.config = make_config()
-        self.service = commands.BotService(self.config, self.store, self.live)
+        self.service = commands.BotService(
+            self.config, self.store, self.live, self.legacy
+        )
 
     def test_unauthorized_sender_gets_refusal_and_no_live_call(self):
         reply = self.service.handle_update(make_update(1, "/new 24", sender=999))
         self.assertEqual(reply, "Not authorized.")
         self.assertEqual(self.live.create_calls, [])
+        self.assertEqual(self.legacy.create_calls, [])
 
     def test_new_creates_key_with_generated_name_and_records_it(self):
         reply = self.service.handle_update(make_update(1, "/new 24"))
@@ -111,6 +136,7 @@ class BotServiceTest(unittest.TestCase):
         self.assertRegex(candidate, r"^M1NX-[0-9A-F]{8}-[0-9A-F]{8}$")
         self.assertEqual(hours, 24.0)
         self.assertEqual(devices, 1)
+        self.assertEqual(self.legacy.create_calls, [(candidate, 24.0, 1)])
         self.assertIn("M1NX-LIVE-1", reply)
         self.assertIn("2026-12-22 00:00:00", reply)
         recorded = self.store.get_issued_key("M1NX-LIVE-1")
@@ -177,6 +203,26 @@ class BotServiceTest(unittest.TestCase):
         reply = self.service.handle_update(make_update(1, "/new 24"))
         self.assertEqual(reply, "Live API error. No key recorded.")
         self.assertEqual(self.store.list_issued_keys(10), [])
+        candidate = self.legacy.create_calls[0][0]
+        self.assertEqual(self.legacy.delete_calls, [candidate])
+
+    def test_new_legacy_error_skips_live_and_reports_failure(self):
+        self.legacy.create_error = legacy.LegacyError("rejected")
+        reply = self.service.handle_update(make_update(1, "/new 24"))
+        self.assertEqual(reply, "Legacy admin error. No key recorded.")
+        self.assertEqual(self.live.create_calls, [])
+        self.assertEqual(self.store.list_issued_keys(10), [])
+
+    def test_new_legacy_timeout_does_not_call_live_or_retry(self):
+        self.legacy.create_error = legacy.LegacyTimeout("timeout")
+        reply = self.service.handle_update(make_update(1, "/new 24"))
+        self.assertIn("may have been created", reply)
+        self.assertIn("legacy admin", reply.lower())
+        self.assertEqual(self.live.create_calls, [])
+        self.assertEqual(self.store.list_issued_keys(10), [])
+        second = self.service.handle_update(make_update(1, "/new 24"))
+        self.assertIsNone(second)
+        self.assertEqual(len(self.legacy.create_calls), 1)
 
     def test_keys_lists_issued_and_rejects_bad_limit(self):
         self.service.handle_update(make_update(1, "/new 24"))
@@ -199,6 +245,7 @@ class BotServiceTest(unittest.TestCase):
         self.service.handle_update(make_update(2, "/new 24"))
         deleted = self.service.handle_update(make_update(3, "/delete M1NX-LIVE-1"))
         self.assertIn("deleted", deleted.lower())
+        self.assertEqual(self.legacy.delete_calls, ["M1NX-LIVE-1"])
         self.assertEqual(self.live.delete_calls, ["M1NX-LIVE-1"])
         self.assertIsNotNone(self.store.get_issued_key("M1NX-LIVE-1")["deleted_at"])
         again = self.service.handle_update(make_update(4, "/delete M1NX-LIVE-1"))
@@ -211,6 +258,24 @@ class BotServiceTest(unittest.TestCase):
         reply = self.service.handle_update(make_update(2, "/delete M1NX-LIVE-1"))
         self.assertIn("may have", reply.lower())
         self.assertIn("live admin", reply.lower())
+        self.assertIsNone(self.store.get_issued_key("M1NX-LIVE-1")["deleted_at"])
+        self.assertEqual(self.legacy.delete_calls, ["M1NX-LIVE-1"])
+
+    def test_delete_legacy_error_skips_live_delete(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        self.legacy.delete_error = legacy.LegacyError("rejected")
+        reply = self.service.handle_update(make_update(2, "/delete M1NX-LIVE-1"))
+        self.assertEqual(reply, "Legacy admin error. Key not deleted.")
+        self.assertEqual(self.live.delete_calls, [])
+        self.assertIsNone(self.store.get_issued_key("M1NX-LIVE-1")["deleted_at"])
+
+    def test_delete_legacy_timeout_skips_live_delete(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        self.legacy.delete_error = legacy.LegacyTimeout("timeout")
+        reply = self.service.handle_update(make_update(2, "/delete M1NX-LIVE-1"))
+        self.assertIn("may have completed", reply.lower())
+        self.assertIn("legacy admin", reply.lower())
+        self.assertEqual(self.live.delete_calls, [])
         self.assertIsNone(self.store.get_issued_key("M1NX-LIVE-1")["deleted_at"])
 
     def test_non_text_and_malformed_updates_are_ignored(self):
