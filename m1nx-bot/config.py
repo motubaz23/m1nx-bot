@@ -18,6 +18,7 @@ class Config:
     live_bot_api_key: str
     live_api_url: str = "https://m1nxvip.site/112244.php?bot_api=1"
     legacy_admin_password: str = ""
+    live_admin_password: str = ""
     max_duration_hours: float = 8760.0
     max_devices: int = 100
     request_timeout: float = 20.0
@@ -28,6 +29,7 @@ ENV_KEYS = {
     "TELEGRAM_ADMIN_IDS",
     "LIVE_BOT_API_KEY",
     "LEGACY_ADMIN_PASSWORD",
+    "LIVE_ADMIN_PASSWORD",
     "LIVE_API_URL",
     "BOT_MAX_DURATION_HOURS",
     "BOT_MAX_DEVICES",
@@ -39,6 +41,7 @@ REQUIRED_KEYS = {
     "TELEGRAM_ADMIN_IDS",
     "LIVE_BOT_API_KEY",
     "LEGACY_ADMIN_PASSWORD",
+    "LIVE_ADMIN_PASSWORD",
 }
 
 DEFAULTS = {
@@ -160,6 +163,7 @@ def load_config(path: str | os.PathLike) -> Config:
         live_bot_api_key=values["LIVE_BOT_API_KEY"],
         live_api_url=live_url,
         legacy_admin_password=values["LEGACY_ADMIN_PASSWORD"],
+        live_admin_password=values["LIVE_ADMIN_PASSWORD"],
         max_duration_hours=max_duration,
         max_devices=max_devices,
         request_timeout=request_timeout,

@@ -12,6 +12,7 @@ from config import Config, ConfigError, load_config
 from github_state import StateSyncError
 from legacy import LegacyAdminClient
 from live import LiveClient
+from live_admin import LiveAdminClient
 from store import Store
 from telegram import TelegramClient, TelegramError
 
@@ -47,15 +48,32 @@ def setup_logger(log_path: str) -> logging.Logger:
 
 def _chat_id_from_update(update: dict):
     message = update.get("message")
-    if not isinstance(message, dict):
+    if isinstance(message, dict):
+        chat = message.get("chat")
+        if isinstance(chat, dict):
+            chat_id = chat.get("id")
+            if not isinstance(chat_id, bool) and isinstance(chat_id, int):
+                return chat_id
+    callback = update.get("callback_query")
+    if isinstance(callback, dict):
+        callback_message = callback.get("message")
+        if isinstance(callback_message, dict):
+            chat = callback_message.get("chat")
+            if isinstance(chat, dict):
+                chat_id = chat.get("id")
+                if not isinstance(chat_id, bool) and isinstance(chat_id, int):
+                    return chat_id
+    return None
+
+
+def _callback_id_from_update(update: dict):
+    callback = update.get("callback_query")
+    if not isinstance(callback, dict):
         return None
-    chat = message.get("chat")
-    if not isinstance(chat, dict):
-        return None
-    chat_id = chat.get("id")
-    if isinstance(chat_id, bool) or not isinstance(chat_id, int):
-        return None
-    return chat_id
+    callback_id = callback.get("id")
+    if isinstance(callback_id, str) and callback_id:
+        return callback_id
+    return None
 
 
 def _send_recovery_notices(service: BotService, telegram) -> None:
@@ -88,6 +106,12 @@ def process_available_updates(
         if isinstance(update_id, bool) or not isinstance(update_id, int):
             continue
         reply = service.handle_update(update)
+        callback_id = _callback_id_from_update(update)
+        if callback_id is not None:
+            try:
+                telegram.answer_callback_query(callback_id)
+            except TelegramError:
+                LOGGER.warning("answer_callback_query failed update=%s", update_id)
         if reply is not None:
             chat_id = _chat_id_from_update(update)
             if chat_id is not None:
@@ -220,12 +244,19 @@ def main(argv: list[str] | None = None) -> int:
                 config.legacy_admin_password,
                 request_timeout=config.request_timeout,
             )
+            live_admin_client = LiveAdminClient(
+                "https://m1nxvip.site/112244.php",
+                config.live_admin_password,
+                request_timeout=config.request_timeout,
+            )
         except Exception:
             logger.error("startup configuration failed")
             print("Bot startup failed.", file=sys.stderr)
             return 2
 
-        service = BotService(config, store, live_client, legacy_client)
+        service = BotService(
+            config, store, live_client, legacy_client, live_admin_client
+        )
 
         if args.once:
             try:

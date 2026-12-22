@@ -23,6 +23,7 @@ BASE_ENV = {
     "TELEGRAM_ADMIN_IDS": "123",
     "LIVE_BOT_API_KEY": "live-secret-api-key-123",
     "LEGACY_ADMIN_PASSWORD": "legacy-secret-password-123",
+    "LIVE_ADMIN_PASSWORD": "live-admin-secret-password-123",
     "LIVE_API_URL": "https://m1nxvip.site/112244.php?bot_api=1",
     "BOT_MAX_DURATION_HOURS": "8760",
     "BOT_MAX_DEVICES": "100",
@@ -37,10 +38,15 @@ class FakeTelegram:
         self.reply_markups = []
         self.offset_calls = []
         self.fail_chat_ids = set()
+        self.answered_callbacks = []
 
     def get_updates(self, offset=None, poll_timeout=25):
         self.offset_calls.append((offset, poll_timeout))
         return list(self.updates)
+
+    def answer_callback_query(self, callback_query_id, text=None):
+        self.answered_callbacks.append((callback_query_id, text))
+        return True
 
     def send_message(self, chat_id, text, reply_markup=None):
         if chat_id in self.fail_chat_ids:
@@ -144,17 +150,49 @@ class BotLoopTest(unittest.TestCase):
         self.telegram.updates = [make_update(10, "/new 24")]
         bot.process_available_updates(self.service, self.telegram, self.store)
         self.assertEqual(len(self.telegram.sent), 1)
+        markup = self.telegram.reply_markups[0]
+        buttons = markup["inline_keyboard"]
         self.assertEqual(
-            self.telegram.reply_markups[0],
+            buttons[0][0],
             {
-                "inline_keyboard": [[
-                    {
-                        "text": "Copy key",
-                        "copy_text": {"text": "M1NX-LIVE-1"},
-                    }
-                ]]
+                "text": "Copy key",
+                "copy_text": {"text": "M1NX-LIVE-1"},
             },
         )
+        callbacks = [
+            button.get("callback_data")
+            for row in buttons
+            for button in row
+            if "callback_data" in button
+        ]
+        self.assertIn("ext:M1NX-LIVE-1", callbacks)
+        self.assertIn("dev:M1NX-LIVE-1", callbacks)
+        self.assertIn("reset:M1NX-LIVE-1", callbacks)
+        self.assertIn("tog:M1NX-LIVE-1", callbacks)
+        self.assertIn("del:M1NX-LIVE-1", callbacks)
+        self.assertIn("new", callbacks)
+
+    def test_callback_update_answers_and_sends_menu(self):
+        self.telegram.updates = [
+            {
+                "update_id": 20,
+                "callback_query": {
+                    "id": "cb-20",
+                    "data": "new",
+                    "from": {"id": 123},
+                    "message": {"chat": {"id": 5}},
+                },
+            }
+        ]
+        count = bot.process_available_updates(
+            self.service, self.telegram, self.store
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(self.telegram.answered_callbacks, [("cb-20", None)])
+        self.assertEqual(len(self.telegram.sent), 1)
+        self.assertEqual(self.telegram.sent[0][0], 5)
+        self.assertIn("Choose duration", self.telegram.sent[0][1])
+        self.assertEqual(self.store.get_meta("telegram_offset"), "21")
 
     def test_duplicate_update_is_not_sent_or_created_twice(self):
         update = make_update(10, "/new 24")

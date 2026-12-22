@@ -35,12 +35,52 @@ class FakeLive:
         return {"success": True, "deleted_key": key_name}
 
 
+class FakeLiveAdmin:
+    def __init__(self):
+        self.renew_calls = []
+        self.reset_calls = []
+        self.toggle_calls = []
+        self.delete_calls = []
+        self.renew_error = None
+        self.reset_error = None
+        self.toggle_error = None
+        self.delete_error = None
+
+    def renew_key(self, key_name, hours):
+        self.renew_calls.append((key_name, hours))
+        if self.renew_error is not None:
+            raise self.renew_error
+        return {"success": True, "key_name": key_name}
+
+    def reset_devices(self, key_name):
+        self.reset_calls.append(key_name)
+        if self.reset_error is not None:
+            raise self.reset_error
+        return {"success": True, "key_name": key_name}
+
+    def toggle_key(self, key_name):
+        self.toggle_calls.append(key_name)
+        if self.toggle_error is not None:
+            raise self.toggle_error
+        return {"success": True, "key_name": key_name}
+
+    def delete_key(self, key_name):
+        self.delete_calls.append(key_name)
+        if self.delete_error is not None:
+            raise self.delete_error
+        return {"success": True, "deleted": True, "deleted_key": key_name}
+
+
 class FakeLegacy:
     def __init__(self):
         self.create_calls = []
         self.delete_calls = []
+        self.reset_calls = []
+        self.toggle_calls = []
         self.create_error = None
         self.delete_error = None
+        self.reset_error = None
+        self.toggle_error = None
 
     def create_key(self, key_name, duration_hours, max_devices, note="Telegram bot"):
         self.create_calls.append((key_name, duration_hours, max_devices))
@@ -53,6 +93,18 @@ class FakeLegacy:
         if self.delete_error is not None:
             raise self.delete_error
         return {"success": True, "deleted_key": key_name}
+
+    def reset_devices(self, key_name):
+        self.reset_calls.append(key_name)
+        if self.reset_error is not None:
+            raise self.reset_error
+        return {"success": True, "key_name": key_name}
+
+    def toggle_active(self, key_name):
+        self.toggle_calls.append(key_name)
+        if self.toggle_error is not None:
+            raise self.toggle_error
+        return {"success": True, "key_name": key_name, "active": True}
 
 
 def make_config(**overrides):
@@ -76,6 +128,18 @@ def make_update(update_id, text, sender=123, chat=55):
             "text": text,
             "chat": {"id": chat},
             "from": {"id": sender},
+        },
+    }
+
+
+def make_callback(update_id, data, sender=123, chat=55):
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": "cb-" + str(update_id),
+            "data": data,
+            "from": {"id": sender},
+            "message": {"chat": {"id": chat}},
         },
     }
 
@@ -118,9 +182,10 @@ class BotServiceTest(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.live = FakeLive()
         self.legacy = FakeLegacy()
+        self.live_admin = FakeLiveAdmin()
         self.config = make_config()
         self.service = commands.BotService(
-            self.config, self.store, self.live, self.legacy
+            self.config, self.store, self.live, self.legacy, self.live_admin
         )
 
     def test_unauthorized_sender_gets_refusal_and_no_live_call(self):
@@ -144,17 +209,27 @@ class BotServiceTest(unittest.TestCase):
         self.assertEqual(recorded["duration_hours"], 24.0)
         self.assertEqual(recorded["max_devices"], 1)
         self.assertEqual(recorded["issued_by"], 123)
+        markup = reply.reply_markup
+        buttons = markup["inline_keyboard"]
         self.assertEqual(
-            reply.reply_markup,
+            buttons[0][0],
             {
-                "inline_keyboard": [[
-                    {
-                        "text": "Copy key",
-                        "copy_text": {"text": "M1NX-LIVE-1"},
-                    }
-                ]]
+                "text": "Copy key",
+                "copy_text": {"text": "M1NX-LIVE-1"},
             },
         )
+        callbacks = [
+            button.get("callback_data")
+            for row in buttons
+            for button in row
+            if "callback_data" in button
+        ]
+        self.assertIn("ext:M1NX-LIVE-1", callbacks)
+        self.assertIn("dev:M1NX-LIVE-1", callbacks)
+        self.assertIn("reset:M1NX-LIVE-1", callbacks)
+        self.assertIn("tog:M1NX-LIVE-1", callbacks)
+        self.assertIn("del:M1NX-LIVE-1", callbacks)
+        self.assertIn("new", callbacks)
 
     def test_new_parses_days_and_device_limit(self):
         reply = self.service.handle_update(make_update(1, "/new 7d 3"))
@@ -277,6 +352,106 @@ class BotServiceTest(unittest.TestCase):
         self.assertIn("legacy admin", reply.lower())
         self.assertEqual(self.live.delete_calls, [])
         self.assertIsNone(self.store.get_issued_key("M1NX-LIVE-1")["deleted_at"])
+
+    def test_callback_new_wizard_creates_key_without_typing(self):
+        menu = self.service.handle_update(make_callback(1, "new"))
+        self.assertIn("Choose duration", menu)
+        duration_callbacks = [
+            b["callback_data"]
+            for row in menu.reply_markup["inline_keyboard"]
+            for b in row
+            if "callback_data" in b
+        ]
+        self.assertIn("newd:24", duration_callbacks)
+        devices = self.service.handle_update(make_callback(2, "newd:24"))
+        self.assertIn("Choose max devices", devices)
+        created = self.service.handle_update(make_callback(3, "newv:24:3"))
+        self.assertIn("M1NX-LIVE-1", created)
+        self.assertEqual(self.live.create_calls[0][1:], (24.0, 3))
+        self.assertEqual(self.legacy.create_calls[0][1:], (24.0, 3))
+
+    def test_callback_extend_updates_both_systems_and_store(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        reply = self.service.handle_update(
+            make_callback(2, "extd:M1NX-LIVE-1:24")
+        )
+        self.assertIn("extended", reply.lower())
+        self.assertEqual(
+            self.live_admin.renew_calls, [("M1NX-LIVE-1", 24.0)]
+        )
+        self.assertEqual(self.legacy.delete_calls, ["M1NX-LIVE-1"])
+        last_create = self.legacy.create_calls[-1]
+        self.assertEqual(last_create[0], "M1NX-LIVE-1")
+        self.assertEqual(last_create[2], 1)
+        record = self.store.get_issued_key("M1NX-LIVE-1")
+        self.assertEqual(record["duration_hours"], 48.0)
+
+    def test_callback_change_devices_recreates_both_systems(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        reply = self.service.handle_update(
+            make_callback(2, "devs:M1NX-LIVE-1:3")
+        )
+        self.assertIn("Devices updated", reply)
+        self.assertEqual(self.legacy.delete_calls, ["M1NX-LIVE-1"])
+        self.assertEqual(self.legacy.create_calls[-1][2], 3)
+        self.assertEqual(self.live.delete_calls, ["M1NX-LIVE-1"])
+        self.assertEqual(self.live.create_calls[-1][2], 3)
+        record = self.store.get_issued_key("M1NX-LIVE-1")
+        self.assertEqual(record["max_devices"], 3)
+
+    def test_callback_reset_and_toggle_call_both_admins(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        reset = self.service.handle_update(
+            make_callback(2, "reset:M1NX-LIVE-1")
+        )
+        self.assertIn("reset", reset.lower())
+        self.assertEqual(self.live_admin.reset_calls, ["M1NX-LIVE-1"])
+        self.assertEqual(self.legacy.reset_calls, ["M1NX-LIVE-1"])
+        toggle = self.service.handle_update(
+            make_callback(3, "tog:M1NX-LIVE-1")
+        )
+        self.assertIn("toggled", toggle.lower())
+        self.assertEqual(self.live_admin.toggle_calls, ["M1NX-LIVE-1"])
+        self.assertEqual(self.legacy.toggle_calls, ["M1NX-LIVE-1"])
+
+    def test_callback_delete_requires_confirmation_then_deletes(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        confirm = self.service.handle_update(
+            make_callback(2, "del:M1NX-LIVE-1")
+        )
+        self.assertIn("Delete key", confirm)
+        callbacks = [
+            b["callback_data"]
+            for row in confirm.reply_markup["inline_keyboard"]
+            for b in row
+        ]
+        self.assertIn("delok:M1NX-LIVE-1", callbacks)
+        self.assertEqual(self.live.delete_calls, [])
+        deleted = self.service.handle_update(
+            make_callback(3, "delok:M1NX-LIVE-1")
+        )
+        self.assertIn("deleted", deleted.lower())
+        self.assertEqual(self.live.delete_calls, ["M1NX-LIVE-1"])
+        self.assertEqual(self.legacy.delete_calls, ["M1NX-LIVE-1"])
+
+    def test_callback_unauthorized_is_refused_without_action(self):
+        reply = self.service.handle_update(
+            make_callback(1, "newv:24:1", sender=999)
+        )
+        self.assertEqual(reply, "Not authorized.")
+        self.assertEqual(self.live.create_calls, [])
+
+    def test_keys_reply_has_manage_buttons(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        listed = self.service.handle_update(make_update(2, "/keys"))
+        callbacks = [
+            b.get("callback_data")
+            for row in listed.reply_markup["inline_keyboard"]
+            for b in row
+            if "callback_data" in b
+        ]
+        self.assertIn("key:M1NX-LIVE-1", callbacks)
+        self.assertIn("new", callbacks)
 
     def test_non_text_and_malformed_updates_are_ignored(self):
         self.assertIsNone(

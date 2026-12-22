@@ -10,6 +10,7 @@ BASE_ENV = {
     "TELEGRAM_ADMIN_IDS": "123, 456",
     "LIVE_BOT_API_KEY": "live-secret-api-key",
     "LEGACY_ADMIN_PASSWORD": "legacy-secret-password",
+    "LIVE_ADMIN_PASSWORD": "live-admin-secret-password",
     "LIVE_API_URL": "https://m1nxvip.site/112244.php?bot_api=1",
     "BOT_MAX_DURATION_HOURS": "8760",
     "BOT_MAX_DEVICES": "100",
@@ -36,6 +37,9 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(loaded.telegram_admin_ids, frozenset({123, 456}))
         self.assertEqual(loaded.live_bot_api_key, "live-secret-api-key")
         self.assertEqual(loaded.legacy_admin_password, "legacy-secret-password")
+        self.assertEqual(
+            loaded.live_admin_password, "live-admin-secret-password"
+        )
         self.assertEqual(
             loaded.live_api_url,
             "https://m1nxvip.site/112244.php?bot_api=1",

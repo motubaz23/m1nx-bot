@@ -214,6 +214,51 @@ class LegacyAdminClientTest(unittest.TestCase):
         self.assertEqual(result["deleted"], False)
         self.assertEqual(len(mock.requests), 2)
 
+    def test_reset_and_toggle_use_row_action_ops(self):
+        page = """
+<table><tbody><tr><td>M1NX-AAAA-BBBB</td><td>
+<form method="post">
+<input name="form_type" value="row_action">
+<input name="csrf_token" value="csrf-1">
+<input name="id" value="42">
+<input name="op" value="ban">
+</form>
+<form method="post">
+<input name="form_type" value="row_action">
+<input name="csrf_token" value="csrf-2">
+<input name="id" value="42">
+<input name="op" value="reset">
+</form>
+<form method="post">
+<input name="form_type" value="row_action">
+<input name="csrf_token" value="csrf-3">
+<input name="id" value="42">
+<input name="op" value="delete">
+</form>
+</td></tr></tbody></table>
+"""
+
+        def responder(method, path, fields):
+            if method == "POST" and fields and fields.get("form_type") == "row_action":
+                return html_response("ok")
+            if method == "GET":
+                return html_response(page)
+            return html_response("ok")
+
+        with MockLegacyServer(responder) as mock:
+            client = self.make_client(mock)
+            self.assertTrue(client.reset_devices("M1NX-AAAA-BBBB")["success"])
+            self.assertTrue(client.toggle_active("M1NX-AAAA-BBBB")["success"])
+        row_actions = [
+            r["fields"]
+            for r in mock.requests
+            if r["method"] == "POST" and r["fields"]
+            and r["fields"].get("form_type") == "row_action"
+        ]
+        self.assertEqual(row_actions[0]["op"], "reset")
+        self.assertEqual(row_actions[0]["id"], "42")
+        self.assertEqual(row_actions[1]["op"], "ban")
+
     def test_timeout_raises_without_leaking_password(self):
         def responder(method, path, fields):
             return (

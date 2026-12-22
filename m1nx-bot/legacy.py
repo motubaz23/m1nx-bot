@@ -135,53 +135,82 @@ class LegacyAdminClient:
         }
 
     @staticmethod
-    def _find_delete_form(html: str, key_name: str) -> tuple[str, str] | None:
+    def _find_row(html: str, key_name: str) -> str | None:
         for row_match in re.finditer(r"<tr\b[^>]*>.*?</tr>", html, re.S | re.I):
             row = row_match.group(0)
-            if key_name not in row:
-                continue
-            for form_match in re.finditer(
-                r"<form\b[^>]*>.*?</form>", row, re.S | re.I
+            if key_name in row:
+                return row
+        return None
+
+    @staticmethod
+    def _row_actions(row: str) -> dict[str, tuple[str, str]]:
+        actions = {}
+        for form_match in re.finditer(
+            r"<form\b[^>]*>.*?</form>", row, re.S | re.I
+        ):
+            form = form_match.group(0)
+            if not re.search(
+                r'<input[^>]*name="form_type"[^>]*value="row_action"',
+                form,
+                re.I,
             ):
-                form = form_match.group(0)
-                if not re.search(
-                    r'<input[^>]*name="form_type"[^>]*value="row_action"',
-                    form,
-                    re.I,
-                ):
-                    continue
-                if not re.search(
-                    r'<input[^>]*name="op"[^>]*value="delete"', form, re.I
-                ):
-                    continue
-                csrf = re.search(
-                    r'<input[^>]*name="csrf_token"[^>]*value="([^"]+)"',
-                    form,
-                    re.I,
-                )
-                ident = re.search(
-                    r'<input[^>]*name="id"[^>]*value="([^"]+)"', form, re.I
-                )
-                if csrf is not None and ident is not None:
-                    return csrf.group(1), ident.group(1)
+                continue
+            op = re.search(r'<input[^>]*name="op"[^>]*value="([^"]+)"', form, re.I)
+            csrf = re.search(
+                r'<input[^>]*name="csrf_token"[^>]*value="([^"]+)"',
+                form,
+                re.I,
+            )
+            ident = re.search(
+                r'<input[^>]*name="id"[^>]*value="([^"]+)"', form, re.I
+            )
+            if op is not None and csrf is not None and ident is not None:
+                actions[op.group(1)] = (csrf.group(1), ident.group(1))
+        return actions
+
+    def _row_action(self, key_name: str, ops: tuple[str, ...]) -> str | None:
+        html, _ = self._login_and_page()
+        row = self._find_row(html, key_name)
+        if row is None:
+            return None
+        actions = self._row_actions(row)
+        for op in ops:
+            found = actions.get(op)
+            if found is None:
+                continue
+            csrf, ident = found
+            self._request(
+                "POST",
+                {
+                    "form_type": "row_action",
+                    "current_tab": "check",
+                    "csrf_token": csrf,
+                    "id": ident,
+                    "op": op,
+                },
+            )
+            return op
         return None
 
     def delete_key(self, key_name: str) -> dict:
         if not isinstance(key_name, str) or not key_name.strip():
             raise LegacyError("Legacy key name is required")
-        html, _ = self._login_and_page()
-        found = self._find_delete_form(html, key_name)
-        if found is None:
+        op = self._row_action(key_name, ("delete",))
+        if op is None:
             return {"success": True, "deleted": False, "deleted_key": key_name}
-        csrf, ident = found
-        self._request(
-            "POST",
-            {
-                "form_type": "row_action",
-                "current_tab": "check",
-                "csrf_token": csrf,
-                "id": ident,
-                "op": "delete",
-            },
-        )
         return {"success": True, "deleted": True, "deleted_key": key_name}
+
+    def reset_devices(self, key_name: str) -> dict:
+        if not isinstance(key_name, str) or not key_name.strip():
+            raise LegacyError("Legacy key name is required")
+        if self._row_action(key_name, ("reset",)) is None:
+            raise LegacyError("Legacy admin key not found")
+        return {"success": True, "key_name": key_name}
+
+    def toggle_active(self, key_name: str) -> dict:
+        if not isinstance(key_name, str) or not key_name.strip():
+            raise LegacyError("Legacy key name is required")
+        op = self._row_action(key_name, ("ban", "unban"))
+        if op is None:
+            raise LegacyError("Legacy admin key not found")
+        return {"success": True, "key_name": key_name, "active": op == "unban"}

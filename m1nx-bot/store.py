@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS issued_keys (
     duration_hours REAL NOT NULL,
     max_devices INTEGER NOT NULL,
     expires_formatted TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL DEFAULT 0,
     issued_by INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     deleted_at INTEGER
@@ -44,6 +45,16 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA busy_timeout = 10000")
         self.conn.executescript(SCHEMA)
+        columns = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(issued_keys)")
+        }
+        if "expires_at" not in columns:
+            with self.conn:
+                self.conn.execute(
+                    "ALTER TABLE issued_keys ADD COLUMN expires_at "
+                    "INTEGER NOT NULL DEFAULT 0"
+                )
         try:
             os.chmod(self.path, 0o600)
         except OSError:
@@ -114,19 +125,23 @@ class Store:
         max_devices: int,
         expires_formatted: str,
         issued_by: int,
+        expires_at: int = 0,
     ) -> None:
         now = int(time.time())
+        if not expires_at:
+            expires_at = now + int(float(duration_hours) * 3600)
         with self.conn:
             self.conn.execute(
                 "INSERT INTO issued_keys("
                 "key_name, duration_hours, max_devices, expires_formatted, "
-                "issued_by, created_at, deleted_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                "expires_at, issued_by, created_at, deleted_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
                 (
                     str(key_name),
                     float(duration_hours),
                     int(max_devices),
                     str(expires_formatted or ""),
+                    int(expires_at),
                     int(issued_by),
                     now,
                 ),
@@ -139,6 +154,7 @@ class Store:
             "duration_hours": row["duration_hours"],
             "max_devices": row["max_devices"],
             "expires_formatted": row["expires_formatted"],
+            "expires_at": row["expires_at"],
             "issued_by": row["issued_by"],
             "created_at": row["created_at"],
             "deleted_at": row["deleted_at"],
@@ -147,7 +163,7 @@ class Store:
     def list_issued_keys(self, limit: int = 10) -> list[dict]:
         rows = self.conn.execute(
             "SELECT key_name, duration_hours, max_devices, expires_formatted, "
-            "issued_by, created_at, deleted_at FROM issued_keys "
+            "expires_at, issued_by, created_at, deleted_at FROM issued_keys "
             "ORDER BY created_at DESC, id DESC LIMIT ?",
             (int(limit),),
         ).fetchall()
@@ -156,10 +172,47 @@ class Store:
     def get_issued_key(self, key_name: str) -> dict | None:
         row = self.conn.execute(
             "SELECT key_name, duration_hours, max_devices, expires_formatted, "
-            "issued_by, created_at, deleted_at FROM issued_keys WHERE key_name = ?",
+            "expires_at, issued_by, created_at, deleted_at FROM issued_keys "
+            "WHERE key_name = ?",
             (str(key_name),),
         ).fetchone()
         return self._issued_row(row) if row is not None else None
+
+    def update_issued_key(
+        self,
+        key_name: str,
+        *,
+        duration_hours: float | None = None,
+        max_devices: int | None = None,
+        expires_formatted: str | None = None,
+        expires_at: int | None = None,
+    ) -> None:
+        fields = []
+        params = []
+        if duration_hours is not None:
+            fields.append("duration_hours = ?")
+            params.append(float(duration_hours))
+        if max_devices is not None:
+            fields.append("max_devices = ?")
+            params.append(int(max_devices))
+        if expires_formatted is not None:
+            fields.append("expires_formatted = ?")
+            params.append(str(expires_formatted))
+        if expires_at is not None:
+            fields.append("expires_at = ?")
+            params.append(int(expires_at))
+        if not fields:
+            return
+        params.append(str(key_name))
+        with self.conn:
+            cursor = self.conn.execute(
+                "UPDATE issued_keys SET {} WHERE key_name = ?".format(
+                    ", ".join(fields)
+                ),
+                tuple(params),
+            )
+        if cursor.rowcount:
+            self._after_mutation()
 
     def mark_key_deleted(self, key_name: str) -> None:
         now = int(time.time())

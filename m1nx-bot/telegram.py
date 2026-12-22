@@ -83,6 +83,14 @@ class TelegramClient:
             raise TelegramError("Telegram API request failed")
         return [item for item in result if isinstance(item, dict)]
 
+    def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> None:
+        payload: dict = {"callback_query_id": str(callback_query_id)}
+        if text:
+            payload["text"] = str(text)
+        self._post("answerCallbackQuery", payload, self.request_timeout)
+
     def send_message(
         self, chat_id: int, text: str, reply_markup: dict | None = None
     ) -> dict:
