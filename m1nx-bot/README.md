@@ -43,14 +43,14 @@ $EDITOR ~/.config/m1nx-bot/config.env
 chmod 600 ~/.config/m1nx-bot/config.env
 ```
 
-Fill it with fresh values:
+Fill it with fresh values. The four secrets below are plain placeholders; replace each one with your own value. Do not commit real values.
 
 ```env
-TELEGRAM_BOT_TOKEN=123456:REPLACE_WITH_FRESH_BOTFATHER_TOKEN
-TELEGRAM_ADMIN_IDS=123456789
-LIVE_BOT_API_KEY=REPLACE_WITH_FRESH_LIVE_BOT_API_KEY
-LEGACY_ADMIN_PASSWORD=REPLACE_WITH_LEGACY_PANEL_PASSWORD
-LIVE_ADMIN_PASSWORD=REPLACE_WITH_LIVE_PANEL_PASSWORD
+TELEGRAM_BOT_TOKEN=your_botfather_token
+TELEGRAM_ADMIN_IDS=your_telegram_user_id
+LIVE_BOT_API_KEY=your_live_bot_api_key
+LEGACY_ADMIN_PASSWORD=your_legacy_panel_password
+LIVE_ADMIN_PASSWORD=your_live_panel_password
 LIVE_API_URL=https://m1nxvip.site/112244.php?bot_api=1
 BOT_MAX_DURATION_HOURS=8760
 BOT_MAX_DEVICES=100
