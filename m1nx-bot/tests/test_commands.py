@@ -118,6 +118,17 @@ class BotServiceTest(unittest.TestCase):
         self.assertEqual(recorded["duration_hours"], 24.0)
         self.assertEqual(recorded["max_devices"], 1)
         self.assertEqual(recorded["issued_by"], 123)
+        self.assertEqual(
+            reply.reply_markup,
+            {
+                "inline_keyboard": [[
+                    {
+                        "text": "Copy key",
+                        "copy_text": {"text": "M1NX-LIVE-1"},
+                    }
+                ]]
+            },
+        )
 
     def test_new_parses_days_and_device_limit(self):
         reply = self.service.handle_update(make_update(1, "/new 7d 3"))

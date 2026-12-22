@@ -91,7 +91,13 @@ def process_available_updates(
             chat_id = _chat_id_from_update(update)
             if chat_id is not None:
                 try:
-                    telegram.send_message(chat_id, reply)
+                    reply_markup = getattr(reply, "reply_markup", None)
+                    if reply_markup is not None:
+                        telegram.send_message(
+                            chat_id, reply, reply_markup=reply_markup
+                        )
+                    else:
+                        telegram.send_message(chat_id, reply)
                 except TelegramError:
                     LOGGER.warning(
                         "send_message failed update=%s chat=%s",

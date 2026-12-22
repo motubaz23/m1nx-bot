@@ -14,6 +14,24 @@ LOGGER = logging.getLogger("m1nx_bot")
 UNAUTHORIZED_REPLY = "Not authorized."
 
 
+class Reply(str):
+    def __new__(cls, text: str, reply_markup: dict | None = None):
+        obj = super().__new__(cls, text)
+        obj.reply_markup = reply_markup
+        return obj
+
+
+def copy_key_markup(key_name: str) -> dict:
+    return {
+        "inline_keyboard": [[
+            {
+                "text": "Copy key",
+                "copy_text": {"text": str(key_name)},
+            }
+        ]]
+    }
+
+
 def parse_duration_hours(raw: str, max_hours: float) -> float:
     if not isinstance(raw, str):
         raise ValueError("Duration must be a number, optionally with h or d")
@@ -218,7 +236,7 @@ class BotService:
         ]
         if expires:
             lines.append("Expires: {}".format(expires))
-        return "\n".join(lines)
+        return Reply("\n".join(lines), copy_key_markup(key_name))
 
     def _handle_keys(self, update_id: int, args: list[str]) -> str:
         if len(args) > 1:

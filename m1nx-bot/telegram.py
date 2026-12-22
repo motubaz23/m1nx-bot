@@ -83,12 +83,16 @@ class TelegramClient:
             raise TelegramError("Telegram API request failed")
         return [item for item in result if isinstance(item, dict)]
 
-    def send_message(self, chat_id: int, text: str) -> dict:
+    def send_message(
+        self, chat_id: int, text: str, reply_markup: dict | None = None
+    ) -> dict:
         payload = {
             "chat_id": int(chat_id),
             "text": str(text),
             "disable_web_page_preview": True,
         }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         data = self._post("sendMessage", payload, self.request_timeout)
         result = data.get("result")
         return result if isinstance(result, dict) else {}

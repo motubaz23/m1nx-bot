@@ -105,6 +105,32 @@ class TelegramClientTest(unittest.TestCase):
             {"chat_id": 10, "text": "hello", "disable_web_page_preview": True},
         )
 
+    def test_send_message_includes_copy_text_reply_markup(self):
+        markup = {
+            "inline_keyboard": [[
+                {"text": "Copy key", "copy_text": {"text": "M1NX-LIVE-1"}}
+            ]]
+        }
+        with MockServer(lambda path, body: json_response(
+            {"ok": True, "result": {"message_id": 12}}
+        )) as mock:
+            client = telegram.TelegramClient(
+                self.TOKEN,
+                api_base=mock.base_url,
+                allow_insecure_loopback=True,
+            )
+            result = client.send_message(10, "key ready", reply_markup=markup)
+        self.assertEqual(result, {"message_id": 12})
+        self.assertEqual(
+            mock.requests[0]["body"],
+            {
+                "chat_id": 10,
+                "text": "key ready",
+                "disable_web_page_preview": True,
+                "reply_markup": markup,
+            },
+        )
+
     def test_telegram_rejection_raises_without_leaking_token(self):
         with MockServer(lambda path, body: json_response(
             {"ok": False, "description": "bad"}

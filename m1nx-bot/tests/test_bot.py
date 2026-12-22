@@ -33,6 +33,7 @@ class FakeTelegram:
     def __init__(self):
         self.updates = []
         self.sent = []
+        self.reply_markups = []
         self.offset_calls = []
         self.fail_chat_ids = set()
 
@@ -40,10 +41,11 @@ class FakeTelegram:
         self.offset_calls.append((offset, poll_timeout))
         return list(self.updates)
 
-    def send_message(self, chat_id, text):
+    def send_message(self, chat_id, text, reply_markup=None):
         if chat_id in self.fail_chat_ids:
             raise telegram.TelegramError("send failed")
         self.sent.append((chat_id, text))
+        self.reply_markups.append(reply_markup)
         return {"message_id": len(self.sent)}
 
 
@@ -136,6 +138,22 @@ class BotLoopTest(unittest.TestCase):
         self.assertIsNone(self.store.get_meta("telegram_offset"))
         self.assertEqual(runtime_offset.get("offset"), 11)
         self.assertEqual(self.live.create_calls, [])
+
+    def test_process_new_update_sends_copy_key_button(self):
+        self.telegram.updates = [make_update(10, "/new 24")]
+        bot.process_available_updates(self.service, self.telegram, self.store)
+        self.assertEqual(len(self.telegram.sent), 1)
+        self.assertEqual(
+            self.telegram.reply_markups[0],
+            {
+                "inline_keyboard": [[
+                    {
+                        "text": "Copy key",
+                        "copy_text": {"text": "M1NX-LIVE-1"},
+                    }
+                ]]
+            },
+        )
 
     def test_duplicate_update_is_not_sent_or_created_twice(self):
         update = make_update(10, "/new 24")
