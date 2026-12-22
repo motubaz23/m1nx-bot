@@ -122,6 +122,21 @@ class BotLoopTest(unittest.TestCase):
         self.assertIn("/new <duration> [max_devices]", reply)
         self.assertEqual(self.store.get_meta("telegram_offset"), "11")
 
+    def test_unauthorized_update_persists_no_offset_or_reservation(self):
+        self.telegram.updates = [make_update(10, "/new 24", sender=999)]
+        runtime_offset = {}
+        count = bot.process_available_updates(
+            self.service,
+            self.telegram,
+            self.store,
+            runtime_offset=runtime_offset,
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(self.telegram.sent[0][1], "Not authorized.")
+        self.assertIsNone(self.store.get_meta("telegram_offset"))
+        self.assertEqual(runtime_offset.get("offset"), 11)
+        self.assertEqual(self.live.create_calls, [])
+
     def test_duplicate_update_is_not_sent_or_created_twice(self):
         update = make_update(10, "/new 24")
         self.telegram.updates = [update]

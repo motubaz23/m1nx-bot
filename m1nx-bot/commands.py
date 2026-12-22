@@ -11,6 +11,7 @@ from store import Store
 
 
 LOGGER = logging.getLogger("m1nx_bot")
+UNAUTHORIZED_REPLY = "Not authorized."
 
 
 def parse_duration_hours(raw: str, max_hours: float) -> float:
@@ -150,14 +151,13 @@ class BotService:
             return None
         command, args = parsed
 
+        if sender_id not in self.config.telegram_admin_ids:
+            LOGGER.info("update=%s action=%s outcome=unauthorized", update_id, command)
+            return UNAUTHORIZED_REPLY
+
         reserved = self.store.reserve_update(update_id, chat_id, command)
         if not reserved:
             return None
-
-        if sender_id not in self.config.telegram_admin_ids:
-            self.store.mark_update_done(update_id)
-            LOGGER.info("update=%s action=%s outcome=unauthorized", update_id, command)
-            return "Not authorized."
 
         if command in ("start", "help"):
             self.store.mark_update_done(update_id)

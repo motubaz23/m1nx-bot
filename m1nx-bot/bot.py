@@ -7,7 +7,7 @@ import sys
 import time
 
 import github_state
-from commands import BotService
+from commands import UNAUTHORIZED_REPLY, BotService
 from config import Config, ConfigError, load_config
 from github_state import StateSyncError
 from live import LiveClient
@@ -70,9 +70,14 @@ def process_available_updates(
     telegram,
     store: Store,
     poll_timeout: int = 0,
+    runtime_offset: dict | None = None,
 ) -> int:
-    offset_raw = store.get_meta("telegram_offset")
-    offset = int(offset_raw) if offset_raw is not None else None
+    offset = None
+    if runtime_offset is not None:
+        offset = runtime_offset.get("offset")
+    if offset is None:
+        offset_raw = store.get_meta("telegram_offset")
+        offset = int(offset_raw) if offset_raw is not None else None
     updates = telegram.get_updates(offset, poll_timeout=poll_timeout)
     count = 0
     for update in updates:
@@ -95,9 +100,12 @@ def process_available_updates(
                     )
         next_offset = update_id + 1
         if offset is None or next_offset > offset:
-            store.set_meta("telegram_offset", str(next_offset))
+            if reply is not None and reply != UNAUTHORIZED_REPLY:
+                store.set_meta("telegram_offset", str(next_offset))
             offset = next_offset
         count += 1
+    if runtime_offset is not None:
+        runtime_offset["offset"] = offset
     return count
 
 
@@ -224,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         _write_pid_file(pid_path)
         logger.info("bot started")
         backoff = 3
+        runtime_offset: dict = {}
         try:
             _send_recovery_notices(service, telegram_client)
             while True:
@@ -233,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
                         telegram_client,
                         store,
                         poll_timeout=args.poll_timeout,
+                        runtime_offset=runtime_offset,
                     )
                     backoff = 3
                 except TelegramError:

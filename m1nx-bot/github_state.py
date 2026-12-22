@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -19,6 +20,7 @@ MAGIC = b"M1NXST01"
 NONCE_SIZE = 16
 TAG_SIZE = 32
 MIN_SECRET_LENGTH = 32
+PBKDF2_ITERATIONS = 200000
 STATE_PATH = "state/bot-state.enc"
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -39,9 +41,13 @@ def _derive_keys(secret: str) -> tuple[bytes, bytes]:
                 MIN_SECRET_LENGTH
             )
         )
-    master = hashlib.sha256(
-        b"m1nx-state-key-v1\x00" + secret.encode("utf-8")
-    ).digest()
+    master = hashlib.pbkdf2_hmac(
+        "sha256",
+        secret.encode("utf-8"),
+        b"m1nx-state-key-salt-v1",
+        PBKDF2_ITERATIONS,
+        dklen=32,
+    )
     enc_key = hmac.new(master, b"encrypt", hashlib.sha256).digest()
     mac_key = hmac.new(master, b"authenticate", hashlib.sha256).digest()
     return enc_key, mac_key
@@ -193,6 +199,42 @@ class GitHubContentsClient:
             raise StateSyncError("GitHub state sync response missing sha")
         self._sha = sha
 
+    def get_blob(self) -> bytes | None:
+        quoted_branch = urllib.parse.quote(self.branch, safe="")
+        url = self._contents_url() + "?ref=" + quoted_branch
+        status, body = self._request("GET", url)
+        if status == 404:
+            self._sha = None
+            self._sha_checked = True
+            return None
+        if status != 200:
+            raise StateSyncError(
+                "GitHub state sync failed with HTTP {}".format(status)
+            )
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise StateSyncError("GitHub state sync returned invalid JSON")
+        if not isinstance(parsed, dict):
+            raise StateSyncError("GitHub state sync response is invalid")
+        content = parsed.get("content")
+        encoding = parsed.get("encoding")
+        if encoding != "base64" or not isinstance(content, str):
+            raise StateSyncError("GitHub state file content is invalid")
+        compact = "".join(content.split())
+        try:
+            blob = base64.b64decode(compact, validate=True)
+        except (ValueError, binascii.Error):
+            raise StateSyncError("GitHub state file content is invalid")
+        sha = parsed.get("sha")
+        if isinstance(sha, str) and sha:
+            self._sha = sha
+            self._sha_checked = True
+        else:
+            self._sha = None
+            self._sha_checked = False
+        return blob
+
     def put_blob(self, blob: bytes) -> None:
         if not isinstance(blob, (bytes, bytearray)):
             raise StateSyncError("State data must be bytes")
@@ -200,44 +242,61 @@ class GitHubContentsClient:
             self._refresh_sha()
             self._sha_checked = True
         encoded = base64.b64encode(bytes(blob)).decode("ascii")
-        url = self._contents_url()
-        for attempt in range(2):
-            payload = {
-                "message": "chore: update encrypted bot state",
-                "content": encoded,
-                "branch": self.branch,
-            }
-            if self._sha is not None:
-                payload["sha"] = self._sha
-            status, body = self._request("PUT", url, payload)
-            if status in (200, 201):
-                try:
-                    parsed = json.loads(body.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    raise StateSyncError(
-                        "GitHub state sync returned invalid JSON"
-                    )
-                content = (
-                    parsed.get("content") if isinstance(parsed, dict) else None
-                )
-                sha = (
-                    content.get("sha") if isinstance(content, dict) else None
-                )
-                if isinstance(sha, str) and sha:
-                    self._sha = sha
-                    self._sha_checked = True
-                else:
-                    self._sha = None
-                    self._sha_checked = False
-                return
-            if status == 409 and attempt == 0:
-                self._refresh_sha()
-                self._sha_checked = True
-                continue
+        payload = {
+            "message": "chore: update encrypted bot state",
+            "content": encoded,
+            "branch": self.branch,
+        }
+        if self._sha is not None:
+            payload["sha"] = self._sha
+        status, body = self._request("PUT", self._contents_url(), payload)
+        if status == 409:
+            raise StateSyncError("GitHub state sync conflict")
+        if status not in (200, 201):
             raise StateSyncError(
                 "GitHub state sync failed with HTTP {}".format(status)
             )
-        raise StateSyncError("GitHub state sync failed")
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise StateSyncError("GitHub state sync returned invalid JSON")
+        content = parsed.get("content") if isinstance(parsed, dict) else None
+        sha = content.get("sha") if isinstance(content, dict) else None
+        if isinstance(sha, str) and sha:
+            self._sha = sha
+            self._sha_checked = True
+        else:
+            self._sha = None
+            self._sha_checked = False
+
+
+def _write_atomic(path: str, data: bytes, error_message: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(
+        dir=parent, prefix=".bot-state-", suffix=".tmp"
+    )
+    try:
+        os.chmod(temp_path, 0o600)
+        handle = os.fdopen(fd, "wb")
+        fd = -1
+        with handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+        os.chmod(path, 0o600)
+    except OSError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise StateSyncError(error_message)
 
 
 class EncryptedSyncingStore(Store):
@@ -282,29 +341,9 @@ class EncryptedSyncingStore(Store):
                 pass
 
     def _write_local(self, blob: bytes) -> None:
-        parent = os.path.dirname(os.path.abspath(self.enc_path))
-        os.makedirs(parent, exist_ok=True)
-        fd, temp_path = tempfile.mkstemp(
-            dir=parent, prefix=".bot-state-", suffix=".tmp"
+        _write_atomic(
+            self.enc_path, blob, "Cannot write encrypted state"
         )
-        try:
-            os.chmod(temp_path, 0o600)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(blob)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_path, self.enc_path)
-            os.chmod(self.enc_path, 0o600)
-        except OSError:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            try:
-                os.remove(temp_path)
-            except OSError:
-                pass
-            raise StateSyncError("Cannot write encrypted state")
 
     def _sync_state(self) -> None:
         blob = encrypt_state(self._snapshot(), self.secret)
@@ -315,12 +354,9 @@ class EncryptedSyncingStore(Store):
         self._sync_state()
 
 
-def _restore_decrypted_state(db_path: str, encrypted_path: str, secret: str) -> None:
-    try:
-        with open(encrypted_path, "rb") as handle:
-            blob = handle.read()
-    except OSError:
-        raise StateSyncError("Cannot read encrypted state")
+def _restore_decrypted_state(
+    db_path: str, enc_path: str, secret: str, blob: bytes
+) -> None:
     plaintext = decrypt_state(blob, secret)
     if not plaintext.startswith(b"SQLite format 3\x00"):
         raise StateSyncError("Decrypted state is not a SQLite database")
@@ -331,8 +367,12 @@ def _restore_decrypted_state(db_path: str, encrypted_path: str, secret: str) -> 
     )
     try:
         os.chmod(temp_path, 0o600)
-        with os.fdopen(fd, "wb") as handle:
+        handle = os.fdopen(fd, "wb")
+        fd = -1
+        with handle:
             handle.write(plaintext)
+            handle.flush()
+            os.fsync(handle.fileno())
         try:
             check = sqlite3.connect(temp_path)
             try:
@@ -347,17 +387,28 @@ def _restore_decrypted_state(db_path: str, encrypted_path: str, secret: str) -> 
         except OSError:
             pass
     except StateSyncError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.remove(temp_path)
         except OSError:
             pass
         raise
-    except OSError:
+    except (OSError, sqlite3.Error):
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.remove(temp_path)
         except OSError:
             pass
         raise StateSyncError("Cannot restore bot state")
+    _write_atomic(enc_path, blob, "Cannot write encrypted state")
 
 
 def open_github_store(
@@ -369,21 +420,26 @@ def open_github_store(
     _derive_keys(secret)
     db_text = os.fspath(db_path)
     enc_text = os.fspath(enc_path)
-    if os.path.exists(enc_text):
-        _restore_decrypted_state(db_text, enc_text, secret)
-        return EncryptedSyncingStore(db_text, enc_text, secret, client)
-    store = EncryptedSyncingStore(db_text, enc_text, secret, client)
-    try:
-        store._sync_state()
-    except Exception:
-        store.close()
-        for suffix in ("", "-journal", "-wal", "-shm"):
-            try:
-                os.remove(db_text + suffix)
-            except OSError:
-                pass
-        raise
-    return store
+    remote_blob = client.get_blob()
+    if remote_blob is None:
+        if os.path.exists(enc_text):
+            raise StateSyncError(
+                "Remote state is missing while local state exists"
+            )
+        store = EncryptedSyncingStore(db_text, enc_text, secret, client)
+        try:
+            store._sync_state()
+        except Exception:
+            store.close()
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                try:
+                    os.remove(db_text + suffix)
+                except OSError:
+                    pass
+            raise
+        return store
+    _restore_decrypted_state(db_text, enc_text, secret, remote_blob)
+    return EncryptedSyncingStore(db_text, enc_text, secret, client)
 
 
 def open_github_store_from_env(
