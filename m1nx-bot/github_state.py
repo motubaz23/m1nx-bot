@@ -4,15 +4,15 @@ import base64
 import binascii
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
 import sqlite3
 import tempfile
-import urllib.error
 import urllib.parse
-import urllib.request
 
+from pooled_http import PooledHTTPClient
 from store import Store
 
 
@@ -27,11 +27,6 @@ REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 class StateSyncError(Exception):
     pass
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def _derive_keys(secret: str) -> tuple[bytes, bytes]:
@@ -143,7 +138,10 @@ class GitHubContentsClient:
         self.api_base = api_base.rstrip("/")
         self._sha: str | None = None
         self._sha_checked = False
-        self._opener = urllib.request.build_opener(_NoRedirect)
+        self._http = PooledHTTPClient()
+
+    def close(self):
+        self._http.close()
 
     def _request(
         self, method: str, url: str, payload: dict | None = None
@@ -158,20 +156,15 @@ class GitHubContentsClient:
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(
-            url, data=data, headers=headers, method=method
-        )
         try:
-            with self._opener.open(request, timeout=30) as response:
-                return response.status, response.read()
-        except urllib.error.HTTPError as exc:
-            try:
-                body = exc.read(65536)
-            finally:
-                exc.close()
-            return exc.code, body
-        except (urllib.error.URLError, OSError):
+            status, _, body = self._http.request(
+                method, url, body=data, headers=headers, timeout=30
+            )
+        except (OSError, http.client.HTTPException, ValueError):
             raise StateSyncError("GitHub state sync request failed")
+        if status >= 400:
+            return status, body[:65536]
+        return status, body
 
     def _contents_url(self) -> str:
         quoted_path = urllib.parse.quote(self.path, safe="/")

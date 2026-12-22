@@ -5,6 +5,7 @@ import math
 import re
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from config import Config
 from legacy import LegacyError, LegacyTimeout
@@ -871,41 +872,89 @@ class BotService:
         candidate = generate_candidate_key()
         self.store.flush()
         if self.legacy is not None:
-            try:
-                self.legacy.create_key(candidate, hours, devices, note="Telegram bot")
-            except LegacyTimeout:
-                self.store.mark_update_unknown(update_id, "legacy timeout")
-                LOGGER.warning("update=%s action=new outcome=legacy_timeout", update_id)
-                return (
-                    "Legacy admin request timed out; a key may have been created "
-                    "there. Check legacy admin before retrying."
+            (legacy_status, legacy_value), (live_status, live_value) = (
+                self._run_parallel(
+                    lambda: self.legacy.create_key(
+                        candidate, hours, devices, note="Telegram bot"
+                    ),
+                    lambda: self.live.create_key(candidate, hours, devices),
                 )
-            except LegacyError:
-                self.store.mark_update_done(update_id)
-                LOGGER.warning("update=%s action=new outcome=legacy_error", update_id)
-                return "Legacy admin error. No key recorded."
-
-        try:
-            result = self.live.create_key(candidate, hours, devices)
-        except LiveTimeout:
-            self.store.mark_update_unknown(update_id, "live timeout")
-            LOGGER.warning("update=%s action=new outcome=timeout", update_id)
-            return (
-                "Live request timed out; a key may have been created on live. "
-                "Check live admin before retrying. Use /keys to see recorded keys."
             )
-        except LiveError:
-            if self.legacy is not None:
-                try:
-                    self.legacy.delete_key(candidate)
-                except (LegacyError, LegacyTimeout):
+            if legacy_status != "ok" or live_status != "ok":
+                legacy_exc = legacy_value if legacy_status == "error" else None
+                live_exc = live_value if live_status == "error" else None
+                if isinstance(legacy_exc, LegacyTimeout):
+                    self.store.mark_update_unknown(update_id, "legacy timeout")
                     LOGGER.warning(
-                        "update=%s action=new outcome=legacy_rollback_failed",
-                        update_id,
+                        "update=%s action=new outcome=legacy_timeout", update_id
                     )
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=new outcome=live_error", update_id)
-            return "Live API error. No key recorded."
+                    if live_status == "ok":
+                        message = (
+                            "Legacy admin request timed out; a key may have been "
+                            "created there, and a live key was created. Check "
+                            "legacy admin and live admin before retrying."
+                        )
+                    else:
+                        message = (
+                            "Legacy admin request timed out; a key may have been "
+                            "created there. Check legacy admin and live admin "
+                            "before retrying."
+                        )
+                    return message
+                if isinstance(live_exc, LiveTimeout):
+                    self.store.mark_update_unknown(update_id, "live timeout")
+                    LOGGER.warning("update=%s action=new outcome=timeout", update_id)
+                    return (
+                        "Live request timed out; a key may have been created on live. "
+                        "Check live admin before retrying. Use /keys to see recorded keys."
+                    )
+                if isinstance(legacy_exc, LegacyError):
+                    if live_status == "ok":
+                        try:
+                            self.live.delete_key(candidate)
+                        except (LiveTimeout, LiveError):
+                            self.store.mark_update_unknown(
+                                update_id, "live rollback failed"
+                            )
+                            LOGGER.warning(
+                                "update=%s action=new outcome=live_rollback_failed",
+                                update_id,
+                            )
+                            return (
+                                "Legacy admin error; live rollback failed, so a live "
+                                "key may exist. Check live admin."
+                            )
+                    self.store.mark_update_done(update_id)
+                    LOGGER.warning(
+                        "update=%s action=new outcome=legacy_error", update_id
+                    )
+                    return "Legacy admin error. No key recorded."
+                if legacy_status == "ok":
+                    try:
+                        self.legacy.delete_key(candidate)
+                    except (LegacyError, LegacyTimeout):
+                        LOGGER.warning(
+                            "update=%s action=new outcome=legacy_rollback_failed",
+                            update_id,
+                        )
+                self.store.mark_update_done(update_id)
+                LOGGER.warning("update=%s action=new outcome=live_error", update_id)
+                return "Live API error. No key recorded."
+            result = live_value
+        else:
+            try:
+                result = self.live.create_key(candidate, hours, devices)
+            except LiveTimeout:
+                self.store.mark_update_unknown(update_id, "live timeout")
+                LOGGER.warning("update=%s action=new outcome=timeout", update_id)
+                return (
+                    "Live request timed out; a key may have been created on live. "
+                    "Check live admin before retrying. Use /keys to see recorded keys."
+                )
+            except LiveError:
+                self.store.mark_update_done(update_id)
+                LOGGER.warning("update=%s action=new outcome=live_error", update_id)
+                return "Live API error. No key recorded."
 
         key_name = str(result["key_name"])
         expires = str(result.get("expires_formatted") or "")
@@ -987,6 +1036,17 @@ class BotService:
         else:
             self.store.mark_update_done(update_id)
 
+    def _run_parallel(self, *tasks):
+        with ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+            futures = [executor.submit(task) for task in tasks]
+            outcomes = []
+            for future in futures:
+                try:
+                    outcomes.append(("ok", future.result()))
+                except (LegacyError, LegacyTimeout, LiveError, LiveTimeout) as exc:
+                    outcomes.append(("error", exc))
+            return outcomes
+
     def _delete_key_core(self, key_name: str):
         record = self.store.get_issued_key(key_name)
         if record is None:
@@ -1044,32 +1104,48 @@ class BotService:
         max_devices = int(record["max_devices"])
         legacy_hours = max(1, math.ceil((new_expiry - now) / 3600.0))
 
-        try:
-            self.legacy.delete_key(key_name)
-            self.legacy.create_key(
-                key_name, legacy_hours, max_devices, note="Telegram bot"
+        (legacy_status, legacy_value), (live_status, live_value) = (
+            self._run_parallel(
+                lambda: (
+                    self.legacy.delete_key(key_name),
+                    self.legacy.create_key(
+                        key_name,
+                        legacy_hours,
+                        max_devices,
+                        note="Telegram bot",
+                    ),
+                ),
+                lambda: self.live_admin.renew_key(key_name, add_hours),
             )
-        except LegacyTimeout:
-            LOGGER.warning("action=extend outcome=legacy_timeout")
-            return (
-                "timeout",
-                "Legacy admin request timed out; key state may have changed. "
-                "Check legacy admin before retrying.",
-            )
-        except LegacyError:
-            LOGGER.warning("action=extend outcome=legacy_error")
-            return "error", "Legacy admin error. Key not extended. Check legacy admin."
-
-        try:
-            self.live_admin.renew_key(key_name, add_hours)
-        except LiveTimeout:
-            LOGGER.warning("action=extend outcome=live_timeout")
-            return (
-                "timeout",
-                "Live admin request timed out; legacy was extended, live may "
-                "have been extended too. Check live admin before retrying.",
-            )
-        except LiveError:
+        )
+        if legacy_status != "ok" or live_status != "ok":
+            legacy_exc = legacy_value if legacy_status == "error" else None
+            live_exc = live_value if live_status == "error" else None
+            if isinstance(legacy_exc, LegacyTimeout):
+                LOGGER.warning("action=extend outcome=legacy_timeout")
+                return (
+                    "timeout",
+                    "Legacy admin request timed out; key state may have changed. "
+                    "Check legacy admin and live admin before retrying.",
+                )
+            if isinstance(live_exc, LiveTimeout):
+                LOGGER.warning("action=extend outcome=live_timeout")
+                return (
+                    "timeout",
+                    "Live admin request timed out; key state may have changed. "
+                    "Check legacy admin and live admin before retrying.",
+                )
+            if isinstance(legacy_exc, LegacyError):
+                LOGGER.warning("action=extend outcome=legacy_error")
+                if live_status == "ok":
+                    return (
+                        "error",
+                        "Live was extended, but legacy admin failed. Check legacy admin.",
+                    )
+                return (
+                    "error",
+                    "Legacy admin error. Key not extended. Check legacy admin.",
+                )
             LOGGER.warning("action=extend outcome=live_error")
             return (
                 "error",
@@ -1116,39 +1192,55 @@ class BotService:
             return "error", "Key expired. Extend it first."
         remaining_hours = max(1, math.ceil((expiry - now) / 3600.0))
 
-        try:
-            self.legacy.delete_key(key_name)
-            self.legacy.create_key(
-                key_name, remaining_hours, devices, note="Telegram bot"
+        (legacy_status, legacy_value), (live_status, live_value) = (
+            self._run_parallel(
+                lambda: (
+                    self.legacy.delete_key(key_name),
+                    self.legacy.create_key(
+                        key_name,
+                        remaining_hours,
+                        devices,
+                        note="Telegram bot",
+                    ),
+                ),
+                lambda: (
+                    self.live.delete_key(key_name),
+                    self.live.create_key(key_name, remaining_hours, devices),
+                ),
             )
-        except LegacyTimeout:
-            LOGGER.warning("action=devices outcome=legacy_timeout")
-            return (
-                "timeout",
-                "Legacy admin request timed out; key state may have changed. "
-                "Check legacy admin before retrying.",
-            )
-        except LegacyError:
-            LOGGER.warning("action=devices outcome=legacy_error")
-            return "error", "Legacy admin error. Devices not changed."
-
-        try:
-            self.live.delete_key(key_name)
-            result = self.live.create_key(key_name, remaining_hours, devices)
-        except LiveTimeout:
-            LOGGER.warning("action=devices outcome=live_timeout")
-            return (
-                "timeout",
-                "Live request timed out; key state may have changed. "
-                "Check live admin before retrying.",
-            )
-        except LiveError:
+        )
+        if legacy_status != "ok" or live_status != "ok":
+            legacy_exc = legacy_value if legacy_status == "error" else None
+            live_exc = live_value if live_status == "error" else None
+            if isinstance(legacy_exc, LegacyTimeout):
+                LOGGER.warning("action=devices outcome=legacy_timeout")
+                return (
+                    "timeout",
+                    "Legacy admin request timed out; key state may have changed. "
+                    "Check legacy admin and live admin before retrying.",
+                )
+            if isinstance(live_exc, LiveTimeout):
+                LOGGER.warning("action=devices outcome=live_timeout")
+                return (
+                    "timeout",
+                    "Live request timed out; key state may have changed. "
+                    "Check legacy admin and live admin before retrying.",
+                )
+            if isinstance(legacy_exc, LegacyError):
+                LOGGER.warning("action=devices outcome=legacy_error")
+                if live_status == "ok":
+                    return (
+                        "error",
+                        "Live was updated, but legacy admin failed. Check legacy admin.",
+                    )
+                return "error", "Legacy admin error. Devices not changed."
             LOGGER.warning("action=devices outcome=live_error")
             return (
                 "error",
                 "Legacy updated, but live API failed. Check live admin.",
             )
 
+        result = live_value[1]
         new_expiry = now + int(remaining_hours * 3600)
         expires = str(result.get("expires_formatted") or "")
         self.store.update_issued_key(

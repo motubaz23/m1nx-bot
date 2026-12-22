@@ -8,12 +8,15 @@ import telegram
 
 
 class MockServer:
-    def __init__(self, responder):
+    def __init__(self, responder, keep_alive=False):
         self.requests = []
         self.responder = responder
         outer = self
+        protocol = "HTTP/1.1" if keep_alive else "HTTP/1.0"
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = protocol
+
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length).decode("utf-8")
@@ -22,6 +25,7 @@ class MockServer:
                         "path": self.path,
                         "body": json.loads(body) if body else None,
                         "content_type": self.headers.get("Content-Type"),
+                        "client_address": self.client_address,
                     }
                 )
                 status, headers, response_body = outer.responder(self.path, body)
@@ -130,6 +134,27 @@ class TelegramClientTest(unittest.TestCase):
                 "reply_markup": markup,
             },
         )
+
+    def test_client_reuses_persistent_connection(self):
+        with MockServer(
+            lambda path, body: json_response(
+                {"ok": True, "result": {"message_id": 1}}
+            ),
+            keep_alive=True,
+        ) as mock:
+            client = telegram.TelegramClient(
+                self.TOKEN,
+                api_base=mock.base_url,
+                allow_insecure_loopback=True,
+            )
+            client.send_message(10, "one")
+            client.send_message(10, "two")
+            self.assertEqual(len(mock.requests), 2)
+            self.assertEqual(
+                mock.requests[0]["client_address"][1],
+                mock.requests[1]["client_address"][1],
+            )
+            client.close()
 
     def test_telegram_rejection_raises_without_leaking_token(self):
         with MockServer(lambda path, body: json_response(

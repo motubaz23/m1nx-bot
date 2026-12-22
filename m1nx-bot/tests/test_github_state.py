@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -53,10 +53,13 @@ class StateCryptoTest(unittest.TestCase):
             github_state.encrypt_state(b"payload", "too-short")
 
 
-def start_server(plan):
+def start_server(plan, keep_alive=False):
     calls = []
+    protocol = "HTTP/1.1" if keep_alive else "HTTP/1.0"
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = protocol
+
         def log_message(self, fmt, *args):
             pass
 
@@ -72,6 +75,7 @@ def start_server(plan):
                     "path": self.path,
                     "authorization": self.headers.get("Authorization"),
                     "body": body,
+                    "client_address": self.client_address,
                 }
             )
             if not plan:
@@ -96,7 +100,8 @@ def start_server(plan):
         def do_PUT(self):
             self._handle("PUT")
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server_cls = ThreadingHTTPServer if keep_alive else HTTPServer
+    server = server_cls(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, calls
@@ -140,6 +145,34 @@ class GitHubContentsClientTest(unittest.TestCase):
         self.assertNotIn("sha", first)
         self.assertEqual(base64.b64decode(second["content"]), b"two")
         self.assertEqual(second["sha"], "sha-1")
+
+    def test_client_reuses_persistent_connection(self):
+        server, calls = start_server(
+            [
+                ("GET", 404, {"message": "Not Found"}),
+                ("PUT", 201, {"content": {"sha": "sha-1"}}),
+                ("PUT", 200, {"content": {"sha": "sha-2"}}),
+            ],
+            keep_alive=True,
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        client = github_state.GitHubContentsClient(
+            "motubaz23/m1nx-bot",
+            "main",
+            "state/bot-state.enc",
+            "tok",
+            api_base="http://127.0.0.1:{}".format(server.server_port),
+            allow_insecure_loopback=True,
+        )
+        client.put_blob(b"one")
+        client.put_blob(b"two")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(
+            len({call["client_address"][1] for call in calls}),
+            1,
+        )
+        client.close()
 
     def test_put_blob_conflict_aborts_without_overwrite(self):
         server, calls = start_server(

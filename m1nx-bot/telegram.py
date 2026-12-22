@@ -1,18 +1,14 @@
 from __future__ import annotations
 
+import http.client
 import json
-import urllib.error
 import urllib.parse
-import urllib.request
+
+from pooled_http import PooledHTTPClient
 
 
 class TelegramError(Exception):
     pass
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 class TelegramClient:
@@ -38,27 +34,25 @@ class TelegramClient:
         self.token = token
         self.api_base = api_base.rstrip("/")
         self.request_timeout = float(request_timeout)
-        self._opener = urllib.request.build_opener(_NoRedirect())
+        self._http = PooledHTTPClient()
+
+    def close(self):
+        self._http.close()
 
     def _post(self, method: str, payload: dict, timeout: float) -> dict:
         url = "{}/bot{}/{}".format(self.api_base, self.token, method)
         data = json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(
-            url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
         try:
-            with self._opener.open(request, timeout=timeout) as response:
-                raw = response.read()
-        except urllib.error.HTTPError as exc:
-            try:
-                exc.close()
-            except OSError:
-                pass
+            status, _, raw = self._http.request(
+                "POST",
+                url,
+                body=data,
+                headers={"Content-Type": "application/json"},
+                timeout=timeout,
+            )
+        except (OSError, http.client.HTTPException, ValueError):
             raise TelegramError("Telegram API request failed")
-        except (urllib.error.URLError, TimeoutError, OSError):
+        if status < 200 or status >= 300:
             raise TelegramError("Telegram API request failed")
         try:
             parsed = json.loads(raw.decode("utf-8"))

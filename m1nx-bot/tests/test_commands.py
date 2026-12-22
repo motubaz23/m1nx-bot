@@ -1,6 +1,7 @@
 import os
 import re
 import tempfile
+import threading
 import time
 import unittest
 
@@ -9,6 +10,40 @@ import config
 import legacy
 import live
 import store
+
+
+class ConcurrencyProbe:
+    def __init__(self, expected=2, timeout=0.5):
+        self.expected = expected
+        self.timeout = timeout
+        self._lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+        self._ready = threading.Event()
+
+    def __enter__(self):
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            if self.active >= self.expected:
+                self._ready.set()
+        self._ready.wait(self.timeout)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        with self._lock:
+            self.active -= 1
+        return False
+
+
+def wrap_with_probe(probe, target, name):
+    original = getattr(target, name)
+
+    def wrapped(*args, **kwargs):
+        with probe:
+            return original(*args, **kwargs)
+
+    setattr(target, name, wrapped)
 
 
 class FakeLive:
@@ -282,23 +317,46 @@ class BotServiceTest(unittest.TestCase):
         candidate = self.legacy.create_calls[0][0]
         self.assertEqual(self.legacy.delete_calls, [candidate])
 
-    def test_new_legacy_error_skips_live_and_reports_failure(self):
+    def test_new_legacy_error_rolls_back_live_and_reports_failure(self):
         self.legacy.create_error = legacy.LegacyError("rejected")
         reply = self.service.handle_update(make_update(1, "/new 24"))
         self.assertEqual(reply, "Legacy admin error. No key recorded.")
-        self.assertEqual(self.live.create_calls, [])
+        self.assertEqual(len(self.live.create_calls), 1)
+        candidate = self.legacy.create_calls[0][0]
+        self.assertEqual(self.live.delete_calls, [candidate])
         self.assertEqual(self.store.list_issued_keys(10), [])
 
-    def test_new_legacy_timeout_does_not_call_live_or_retry(self):
+    def test_new_legacy_error_live_rollback_failure_warns_unknown(self):
+        self.legacy.create_error = legacy.LegacyError("rejected")
+        self.live.delete_error = live.LiveTimeout("timeout")
+        reply = self.service.handle_update(make_update(1, "/new 24"))
+        self.assertIn("live admin", reply.lower())
+        self.assertIn("may exist", reply.lower())
+        self.assertEqual(self.store.list_issued_keys(10), [])
+        second = self.service.handle_update(make_update(1, "/new 24"))
+        self.assertIsNone(second)
+        self.assertEqual(len(self.live.create_calls), 1)
+
+    def test_new_legacy_timeout_warns_and_never_retries_same_update(self):
         self.legacy.create_error = legacy.LegacyTimeout("timeout")
         reply = self.service.handle_update(make_update(1, "/new 24"))
         self.assertIn("may have been created", reply)
         self.assertIn("legacy admin", reply.lower())
-        self.assertEqual(self.live.create_calls, [])
+        self.assertIn("live admin", reply.lower())
+        self.assertEqual(len(self.live.create_calls), 1)
         self.assertEqual(self.store.list_issued_keys(10), [])
         second = self.service.handle_update(make_update(1, "/new 24"))
         self.assertIsNone(second)
         self.assertEqual(len(self.legacy.create_calls), 1)
+        self.assertEqual(len(self.live.create_calls), 1)
+
+    def test_new_runs_legacy_and_live_concurrently(self):
+        probe = ConcurrencyProbe()
+        wrap_with_probe(probe, self.legacy, "create_key")
+        wrap_with_probe(probe, self.live, "create_key")
+        reply = self.service.handle_update(make_update(1, "/new 24"))
+        self.assertIn("Key created on live", reply)
+        self.assertEqual(probe.max_active, 2)
 
     def test_keys_lists_issued_and_rejects_bad_limit(self):
         self.service.handle_update(make_update(1, "/new 24"))
@@ -387,6 +445,31 @@ class BotServiceTest(unittest.TestCase):
         record = self.store.get_issued_key("M1NX-LIVE-1")
         self.assertEqual(record["duration_hours"], 48.0)
 
+    def test_extend_runs_legacy_and_live_admin_concurrently(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        probe = ConcurrencyProbe()
+        wrap_with_probe(probe, self.legacy, "delete_key")
+        wrap_with_probe(probe, self.live_admin, "renew_key")
+        reply = self.service.handle_update(
+            make_callback(2, "extd:M1NX-LIVE-1:24")
+        )
+        self.assertIn("extended", reply.lower())
+        self.assertEqual(probe.max_active, 2)
+
+    def test_extend_legacy_error_with_live_success_warns_partial(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        self.legacy.delete_error = legacy.LegacyError("rejected")
+        reply = self.service.handle_update(
+            make_callback(2, "extd:M1NX-LIVE-1:24")
+        )
+        self.assertIn("live was extended", reply.lower())
+        self.assertIn("legacy admin", reply.lower())
+        self.assertEqual(
+            self.live_admin.renew_calls, [("M1NX-LIVE-1", 24.0)]
+        )
+        record = self.store.get_issued_key("M1NX-LIVE-1")
+        self.assertEqual(record["duration_hours"], 24.0)
+
     def test_callback_change_devices_recreates_both_systems(self):
         self.service.handle_update(make_update(1, "/new 24"))
         reply = self.service.handle_update(
@@ -399,6 +482,29 @@ class BotServiceTest(unittest.TestCase):
         self.assertEqual(self.live.create_calls[-1][2], 3)
         record = self.store.get_issued_key("M1NX-LIVE-1")
         self.assertEqual(record["max_devices"], 3)
+
+    def test_change_devices_runs_legacy_and_live_concurrently(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        probe = ConcurrencyProbe()
+        wrap_with_probe(probe, self.legacy, "delete_key")
+        wrap_with_probe(probe, self.live, "delete_key")
+        reply = self.service.handle_update(
+            make_callback(2, "devs:M1NX-LIVE-1:3")
+        )
+        self.assertIn("Devices updated", reply)
+        self.assertEqual(probe.max_active, 2)
+
+    def test_change_devices_legacy_error_with_live_success_warns_partial(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        self.legacy.delete_error = legacy.LegacyError("rejected")
+        reply = self.service.handle_update(
+            make_callback(2, "devs:M1NX-LIVE-1:3")
+        )
+        self.assertIn("live was updated", reply.lower())
+        self.assertIn("legacy admin", reply.lower())
+        self.assertEqual(self.live.create_calls[-1][2], 3)
+        record = self.store.get_issued_key("M1NX-LIVE-1")
+        self.assertEqual(record["max_devices"], 1)
 
     def test_callback_reset_and_toggle_call_both_admins(self):
         self.service.handle_update(make_update(1, "/new 24"))
