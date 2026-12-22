@@ -32,6 +32,12 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS admins (
+    user_id INTEGER PRIMARY KEY,
+    added_by INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
 """
 
 
@@ -78,6 +84,9 @@ class Store:
         return False
 
     def _after_mutation(self) -> None:
+        pass
+
+    def flush(self) -> None:
         pass
 
     def mark_update_done(self, update_id: int) -> None:
@@ -224,6 +233,120 @@ class Store:
             )
         if cursor.rowcount:
             self._after_mutation()
+
+    def list_active_keys(
+        self, limit: int = 10, now: int | None = None
+    ) -> list[dict]:
+        moment = int(time.time()) if now is None else int(now)
+        rows = self.conn.execute(
+            "SELECT key_name, duration_hours, max_devices, expires_formatted, "
+            "expires_at, issued_by, created_at, deleted_at FROM issued_keys "
+            "WHERE deleted_at IS NULL AND ("
+            "expires_at > ? OR (expires_at = 0 AND "
+            "created_at + CAST(duration_hours * 3600 AS INTEGER) > ?)) "
+            "ORDER BY (CASE WHEN expires_at = 0 "
+            "THEN created_at + CAST(duration_hours * 3600 AS INTEGER) "
+            "ELSE expires_at END) ASC, id ASC LIMIT ?",
+            (moment, moment, int(limit)),
+        ).fetchall()
+        return [self._issued_row(row) for row in rows]
+
+    def list_inactive_keys(self, now: int | None = None) -> list[dict]:
+        moment = int(time.time()) if now is None else int(now)
+        rows = self.conn.execute(
+            "SELECT key_name, duration_hours, max_devices, expires_formatted, "
+            "expires_at, issued_by, created_at, deleted_at FROM issued_keys "
+            "WHERE deleted_at IS NOT NULL OR ("
+            "expires_at = 0 AND "
+            "created_at + CAST(duration_hours * 3600 AS INTEGER) <= ?) OR ("
+            "expires_at > 0 AND expires_at <= ?) "
+            "ORDER BY created_at DESC, id DESC",
+            (moment, moment),
+        ).fetchall()
+        return [self._issued_row(row) for row in rows]
+
+    def count_active_keys(self, now: int | None = None) -> int:
+        moment = int(time.time()) if now is None else int(now)
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS total FROM issued_keys "
+            "WHERE deleted_at IS NULL AND ("
+            "expires_at > ? OR (expires_at = 0 AND "
+            "created_at + CAST(duration_hours * 3600 AS INTEGER) > ?))",
+            (moment, moment),
+        ).fetchone()
+        return int(row["total"])
+
+    def purge_keys(self, key_names) -> int:
+        names = [str(name) for name in key_names]
+        if not names:
+            return 0
+        removed = 0
+        with self.conn:
+            for chunk_start in range(0, len(names), 400):
+                chunk = names[chunk_start:chunk_start + 400]
+                placeholders = ", ".join("?" for _ in chunk)
+                cursor = self.conn.execute(
+                    "DELETE FROM issued_keys WHERE key_name IN ({})".format(
+                        placeholders
+                    ),
+                    tuple(chunk),
+                )
+                removed += cursor.rowcount
+        if removed:
+            self._after_mutation()
+        return removed
+
+    def purge_stale_keys(
+        self, now: int | None = None, grace_seconds: int = 86400
+    ) -> int:
+        moment = int(time.time()) if now is None else int(now)
+        cutoff = moment - int(grace_seconds)
+        with self.conn:
+            cursor = self.conn.execute(
+                "DELETE FROM issued_keys WHERE ("
+                "deleted_at IS NOT NULL AND deleted_at <= ?) OR ("
+                "expires_at = 0 AND "
+                "created_at + CAST(duration_hours * 3600 AS INTEGER) <= ?) OR ("
+                "expires_at > 0 AND expires_at <= ?)",
+                (cutoff, cutoff, cutoff),
+            )
+        if cursor.rowcount:
+            self._after_mutation()
+        return cursor.rowcount
+
+    def add_admin(self, user_id: int, added_by: int) -> None:
+        now = int(time.time())
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO admins(user_id, added_by, created_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+                "added_by = excluded.added_by",
+                (int(user_id), int(added_by), now),
+            )
+        self._after_mutation()
+
+    def remove_admin(self, user_id: int) -> bool:
+        with self.conn:
+            cursor = self.conn.execute(
+                "DELETE FROM admins WHERE user_id = ?", (int(user_id),)
+            )
+        if cursor.rowcount:
+            self._after_mutation()
+            return True
+        return False
+
+    def is_admin(self, user_id: int) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM admins WHERE user_id = ?", (int(user_id),)
+        ).fetchone()
+        return row is not None
+
+    def list_admins(self) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT user_id, added_by, created_at FROM admins "
+            "ORDER BY created_at ASC, user_id ASC"
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_meta(self, key: str, default: str | None = None) -> str | None:
         row = self.conn.execute(

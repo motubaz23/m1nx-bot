@@ -1,6 +1,7 @@
 import os
 import re
 import tempfile
+import time
 import unittest
 
 import commands
@@ -112,7 +113,7 @@ def make_config(**overrides):
         "telegram_bot_token": "tok",
         "telegram_admin_ids": frozenset({123}),
         "live_bot_api_key": "live-secret",
-        "live_api_url": "https://m1nxvip.site/112244.php?bot_api=1",
+        "live_api_url": "https://api.example.test/bot?bot_api=1",
         "max_duration_hours": 8760.0,
         "max_devices": 100,
         "request_timeout": 20.0,
@@ -188,9 +189,9 @@ class BotServiceTest(unittest.TestCase):
             self.config, self.store, self.live, self.legacy, self.live_admin
         )
 
-    def test_unauthorized_sender_gets_refusal_and_no_live_call(self):
+    def test_unauthorized_sender_is_ignored_silently(self):
         reply = self.service.handle_update(make_update(1, "/new 24", sender=999))
-        self.assertEqual(reply, "Not authorized.")
+        self.assertIsNone(reply)
         self.assertEqual(self.live.create_calls, [])
         self.assertEqual(self.legacy.create_calls, [])
 
@@ -310,7 +311,7 @@ class BotServiceTest(unittest.TestCase):
 
     def test_keys_when_empty(self):
         reply = self.service.handle_update(make_update(1, "/keys"))
-        self.assertEqual(reply, "No keys issued by this bot.")
+        self.assertEqual(reply, "No active keys.")
 
     def test_delete_refuses_unknown_and_deletes_issued_once(self):
         unknown = self.service.handle_update(make_update(1, "/delete M1NX-NOPE"))
@@ -434,11 +435,11 @@ class BotServiceTest(unittest.TestCase):
         self.assertEqual(self.live.delete_calls, ["M1NX-LIVE-1"])
         self.assertEqual(self.legacy.delete_calls, ["M1NX-LIVE-1"])
 
-    def test_callback_unauthorized_is_refused_without_action(self):
+    def test_callback_unauthorized_is_ignored_without_action(self):
         reply = self.service.handle_update(
             make_callback(1, "newv:24:1", sender=999)
         )
-        self.assertEqual(reply, "Not authorized.")
+        self.assertIsNone(reply)
         self.assertEqual(self.live.create_calls, [])
 
     def test_keys_reply_has_manage_buttons(self):
@@ -488,6 +489,130 @@ class BotServiceTest(unittest.TestCase):
         self.assertIn("may have created a key", text)
         self.assertEqual(self.service.recover_pending(), [])
         self.assertEqual(self.store.recover_pending_updates(), [])
+
+
+    def test_db_admin_can_use_bot_and_owner_can_remove(self):
+        self.assertIsNone(
+            self.service.handle_update(make_update(1, "/new 24", sender=888))
+        )
+        added = self.service.handle_update(
+            make_update(2, "/addadmin 888", sender=123)
+        )
+        self.assertIn("now a bot admin", added)
+        self.service.handle_update(make_update(3, "/new 24", sender=888))
+        self.assertEqual(len(self.live.create_calls), 1)
+        not_owner = self.service.handle_update(
+            make_update(4, "/addadmin 777", sender=888)
+        )
+        self.assertEqual(not_owner, "Owner only.")
+        removed = self.service.handle_update(
+            make_update(5, "/removeadmin 888", sender=123)
+        )
+        self.assertIn("removed", removed.lower())
+        self.assertIsNone(
+            self.service.handle_update(make_update(6, "/new 24", sender=888))
+        )
+
+    def test_forwarded_message_offers_admin_add(self):
+        update = make_update(1, "hello")
+        update["message"]["forward_from"] = {"id": 888}
+        reply = self.service.handle_update(update)
+        self.assertIn("Add user 888", reply)
+        added = self.service.handle_update(make_callback(2, "admok:888"))
+        self.assertIn("now a bot admin", added)
+        self.assertTrue(self.store.is_admin(888))
+
+    def test_keys_hide_expired_and_deleted(self):
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-ACTIVE", 24, 1, "", 123, expires_at=now + 3600
+        )
+        self.store.record_issued_key(
+            "M1NX-OLD", 24, 1, "", 123, expires_at=now - 10
+        )
+        self.store.record_issued_key(
+            "M1NX-GONE", 24, 1, "", 123, expires_at=now + 3600
+        )
+        self.store.mark_key_deleted("M1NX-GONE")
+        reply = self.service.handle_update(make_update(1, "/keys"))
+        self.assertIn("M1NX-ACTIVE", reply)
+        self.assertNotIn("M1NX-OLD", reply)
+        self.assertNotIn("M1NX-GONE", reply)
+
+    def test_bulk_delete_requires_confirm_and_deletes_all_active(self):
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-A", 24, 1, "", 123, expires_at=now + 3600
+        )
+        self.store.record_issued_key(
+            "M1NX-B", 24, 1, "", 123, expires_at=now + 3600
+        )
+        confirm = self.service.handle_update(make_callback(1, "alldel"))
+        self.assertIn("Delete all active keys", confirm)
+        self.assertEqual(self.live.delete_calls, [])
+        done = self.service.handle_update(make_callback(2, "allok:del"))
+        self.assertIn("2 ok", done)
+        self.assertEqual(sorted(self.live.delete_calls), ["M1NX-A", "M1NX-B"])
+        self.assertIsNotNone(self.store.get_issued_key("M1NX-A")["deleted_at"])
+
+    def test_bulk_reset_via_allok(self):
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-A", 24, 1, "", 123, expires_at=now + 3600
+        )
+        done = self.service.handle_update(make_callback(1, "allok:reset"))
+        self.assertIn("1 ok", done)
+        self.assertEqual(self.live_admin.reset_calls, ["M1NX-A"])
+        self.assertEqual(self.legacy.reset_calls, ["M1NX-A"])
+
+    def test_bulk_extend_applies_to_all_active(self):
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-A", 24, 1, "", 123, expires_at=now + 3600
+        )
+        self.store.record_issued_key(
+            "M1NX-B", 24, 1, "", 123, expires_at=now + 3600
+        )
+        done = self.service.handle_update(make_callback(1, "allextd:24"))
+        self.assertIn("2 ok", done)
+        self.assertEqual(
+            sorted(self.live_admin.renew_calls),
+            [("M1NX-A", 24.0), ("M1NX-B", 24.0)],
+        )
+
+    def test_cleanup_removes_expired_and_deleted_keys(self):
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-OLD", 24, 1, "", 123, expires_at=now - 10
+        )
+        self.store.record_issued_key(
+            "M1NX-ACTIVE", 24, 1, "", 123, expires_at=now + 3600
+        )
+        self.store.record_issued_key(
+            "M1NX-GONE", 24, 1, "", 123, expires_at=now + 3600
+        )
+        self.store.mark_key_deleted("M1NX-GONE")
+        confirm = self.service.handle_update(make_callback(1, "clean"))
+        self.assertIn("Clean up 2 key(s)", confirm)
+        done = self.service.handle_update(make_callback(2, "cleanok"))
+        self.assertIn("Removed 2 key(s)", done)
+        self.assertIsNone(self.store.get_issued_key("M1NX-OLD"))
+        self.assertIsNone(self.store.get_issued_key("M1NX-GONE"))
+        self.assertIsNotNone(self.store.get_issued_key("M1NX-ACTIVE"))
+        self.assertEqual(self.live.delete_calls, ["M1NX-OLD"])
+        self.assertEqual(self.legacy.delete_calls, ["M1NX-OLD"])
+
+    def test_maintenance_purges_stale_keys(self):
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-OLD", 24, 1, "", 123, expires_at=now - 3 * 86400
+        )
+        self.store.record_issued_key(
+            "M1NX-RECENT", 24, 1, "", 123, expires_at=now - 10
+        )
+        self.assertEqual(self.service.maintenance(), 1)
+        self.assertIsNone(self.store.get_issued_key("M1NX-OLD"))
+        self.assertIsNotNone(self.store.get_issued_key("M1NX-RECENT"))
 
 
 if __name__ == "__main__":

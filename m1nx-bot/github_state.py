@@ -310,6 +310,7 @@ class EncryptedSyncingStore(Store):
         self.enc_path = os.fspath(enc_path)
         self.secret = secret
         self.client = client
+        self._dirty = False
         super().__init__(db_path)
 
     def _snapshot(self) -> bytes:
@@ -349,9 +350,20 @@ class EncryptedSyncingStore(Store):
         blob = encrypt_state(self._snapshot(), self.secret)
         self.client.put_blob(blob)
         self._write_local(blob)
+        self._dirty = False
 
     def _after_mutation(self) -> None:
-        self._sync_state()
+        self._dirty = True
+
+    def flush(self) -> None:
+        if self._dirty:
+            self._sync_state()
+
+    def close(self) -> None:
+        try:
+            self.flush()
+        finally:
+            super().close()
 
 
 def _restore_decrypted_state(

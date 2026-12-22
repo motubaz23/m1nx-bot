@@ -25,8 +25,8 @@ class LiveAdminClient:
             and allow_insecure_loopback
             and hostname in ("127.0.0.1", "localhost")
         )
-        if not scheme_ok or not hostname or parts.path != "/112244.php":
-            raise LiveError("Live admin URL must use https and point to /112244.php")
+        if not scheme_ok or not hostname:
+            raise LiveError("Live admin URL must use https with a hostname")
         if not isinstance(password, str) or not password:
             raise LiveError("Live admin password is required")
         self.base_url = base_url
@@ -36,6 +36,8 @@ class LiveAdminClient:
         self._opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(self._jar)
         )
+        self._logged_in = False
+        self._page_html: str | None = None
 
     def _request(self, method: str, fields: dict | None = None) -> str:
         data = None
@@ -67,12 +69,27 @@ class LiveAdminClient:
             raise LiveTimeout("Live admin request timed out or connection failed")
         return raw.decode("utf-8", "replace")
 
+    def _page(self, force: bool = False) -> str:
+        if self._page_html is not None and not force:
+            return self._page_html
+        if not self._logged_in:
+            self._request(
+                "POST",
+                {"password": self._password, "admin_login": "1"},
+            )
+        html = self._request("GET")
+        if "key_id" not in html:
+            self._request(
+                "POST",
+                {"password": self._password, "admin_login": "1"},
+            )
+            html = self._request("GET")
+        self._logged_in = True
+        self._page_html = html
+        return html
+
     def _login_and_page(self) -> str:
-        self._request(
-            "POST",
-            {"password": self._password, "admin_login": "1"},
-        )
-        return self._request("GET")
+        return self._page(force=True)
 
     @staticmethod
     def _find_key_id(html: str, key_name: str) -> str | None:
@@ -89,13 +106,18 @@ class LiveAdminClient:
         return None
 
     def _post_key_action(self, key_name: str, fields: dict) -> bool:
-        html = self._login_and_page()
+        cached = self._page_html is not None
+        html = self._page()
         key_id = self._find_key_id(html, key_name)
+        if key_id is None and cached:
+            html = self._page(force=True)
+            key_id = self._find_key_id(html, key_name)
         if key_id is None:
             return False
         payload = {"key_id": key_id}
         payload.update(fields)
-        self._request("POST", payload)
+        response = self._request("POST", payload)
+        self._page_html = response if "key_id" in response else None
         return True
 
     def renew_key(self, key_name: str, hours: float) -> dict:

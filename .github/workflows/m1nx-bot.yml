@@ -33,6 +33,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ADMIN_IDS: ${{ secrets.TELEGRAM_ADMIN_IDS }}
           LIVE_BOT_API_KEY: ${{ secrets.LIVE_BOT_API_KEY }}
+          LIVE_API_URL: ${{ secrets.LIVE_API_URL }}
+          LEGACY_ADMIN_URL: ${{ secrets.LEGACY_ADMIN_URL }}
+          LIVE_ADMIN_URL: ${{ secrets.LIVE_ADMIN_URL }}
           LEGACY_ADMIN_PASSWORD: ${{ secrets.LEGACY_ADMIN_PASSWORD }}
           LIVE_ADMIN_PASSWORD: ${{ secrets.LIVE_ADMIN_PASSWORD }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
@@ -55,6 +58,9 @@ jobs:
               "TELEGRAM_BOT_TOKEN",
               "TELEGRAM_ADMIN_IDS",
               "LIVE_BOT_API_KEY",
+              "LIVE_API_URL",
+              "LEGACY_ADMIN_URL",
+              "LIVE_ADMIN_URL",
               "LEGACY_ADMIN_PASSWORD",
               "LIVE_ADMIN_PASSWORD",
           ]

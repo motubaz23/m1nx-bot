@@ -103,7 +103,7 @@ class LiveAdminClientTest(unittest.TestCase):
 
     def make_client(self, mock, timeout=20.0):
         return live_admin.LiveAdminClient(
-            mock.base_url + "/112244.php",
+            mock.base_url + "/live-panel",
             self.PASSWORD,
             request_timeout=timeout,
             allow_insecure_loopback=True,
@@ -167,11 +167,10 @@ class LiveAdminClientTest(unittest.TestCase):
 
     def test_rejects_bad_url_and_missing_password(self):
         with self.assertRaises(live.LiveError):
-            live_admin.LiveAdminClient("http://example.com/112244.php", "pw")
+            live_admin.LiveAdminClient("http://example.com/panel", "pw")
+        live_admin.LiveAdminClient("https://example.com/any/path", "pw")
         with self.assertRaises(live.LiveError):
-            live_admin.LiveAdminClient("https://example.com/other.php", "pw")
-        with self.assertRaises(live.LiveError):
-            live_admin.LiveAdminClient("https://example.com/112244.php", "")
+            live_admin.LiveAdminClient("https://example.com/panel", "")
 
 
 if __name__ == "__main__":

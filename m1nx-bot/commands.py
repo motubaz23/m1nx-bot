@@ -27,6 +27,7 @@ DURATION_PRESETS = (
 )
 DEVICE_PRESETS = (1, 2, 3, 5, 10, 25, 50, 100)
 EXTEND_PRESETS = (1, 12, 24, 72, 168, 720)
+BULK_LIMIT = 25
 
 
 class Reply(str):
@@ -36,16 +37,22 @@ class Reply(str):
         return obj
 
 
-def main_menu_markup() -> dict:
-    return {
-        "inline_keyboard": [
-            [
-                {"text": "New key", "callback_data": "new"},
-                {"text": "My keys", "callback_data": "keys"},
-            ],
-            [{"text": "Help", "callback_data": "help"}],
-        ]
-    }
+def main_menu_markup(owner: bool = False) -> dict:
+    rows = [
+        [
+            {"text": "New key", "callback_data": "new"},
+            {"text": "My keys", "callback_data": "keys"},
+        ],
+        [
+            {"text": "Manage all", "callback_data": "all"},
+            {"text": "Clean up", "callback_data": "clean"},
+        ],
+        [
+            {"text": "Admins", "callback_data": "admins"},
+            {"text": "Help", "callback_data": "help"},
+        ],
+    ]
+    return {"inline_keyboard": rows}
 
 
 def copy_key_markup(key_name: str) -> dict:
@@ -167,11 +174,127 @@ def keys_markup(items: list[dict]) -> dict:
         )
     rows.append(
         [
+            {"text": "Manage all", "callback_data": "all"},
+            {"text": "Clean up", "callback_data": "clean"},
+        ]
+    )
+    rows.append(
+        [
             {"text": "New key", "callback_data": "new"},
             {"text": "Help", "callback_data": "help"},
         ]
     )
     return {"inline_keyboard": rows}
+
+
+def bulk_markup() -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Extend all", "callback_data": "allext"},
+                {"text": "Devices all", "callback_data": "alldev"},
+            ],
+            [
+                {"text": "Reset all devices", "callback_data": "allreset"},
+                {"text": "Toggle all", "callback_data": "alltog"},
+            ],
+            [{"text": "Delete all", "callback_data": "alldel"}],
+            [{"text": "Back to keys", "callback_data": "keys"}],
+        ]
+    }
+
+
+def bulk_extend_markup() -> dict:
+    buttons = [
+        {
+            "text": "+{}h".format(hours) if hours < 24 else "+{}d".format(hours // 24),
+            "callback_data": "allextd:{}".format(hours),
+        }
+        for hours in EXTEND_PRESETS
+    ]
+    rows = [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
+    rows.append([{"text": "Back", "callback_data": "all"}])
+    return {"inline_keyboard": rows}
+
+
+def bulk_devices_markup(max_devices: int) -> dict:
+    buttons = [
+        {"text": str(devices), "callback_data": "alldevs:{}".format(devices)}
+        for devices in DEVICE_PRESETS
+        if devices <= max_devices
+    ]
+    if not buttons:
+        buttons = [{"text": "1", "callback_data": "alldevs:1"}]
+    rows = [buttons[i:i + 4] for i in range(0, len(buttons), 4)]
+    rows.append([{"text": "Back", "callback_data": "all"}])
+    return {"inline_keyboard": rows}
+
+
+def bulk_confirm_markup(action: str, label: str) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": label, "callback_data": "allok:" + action},
+                {"text": "Cancel", "callback_data": "all"},
+            ]
+        ]
+    }
+
+
+def cleanup_confirm_markup() -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Yes, clean up", "callback_data": "cleanok"},
+                {"text": "Cancel", "callback_data": "keys"},
+            ]
+        ]
+    }
+
+
+def admins_markup(admins: list[dict], owner_ids, owner: bool) -> dict:
+    rows = []
+    for admin in admins:
+        user_id = int(admin["user_id"])
+        label = "Admin {}".format(user_id)
+        if owner:
+            rows.append(
+                [
+                    {"text": label, "callback_data": "admins"},
+                    {"text": "Remove", "callback_data": "admrm:{}".format(user_id)},
+                ]
+            )
+        else:
+            rows.append([{"text": label, "callback_data": "admins"}])
+    if owner:
+        rows.append([{"text": "Add admin", "callback_data": "admadd"}])
+    rows.append([{"text": "Back", "callback_data": "help"}])
+    return {"inline_keyboard": rows}
+
+
+def admin_add_confirm_markup(user_id: int) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Add as admin", "callback_data": "admok:{}".format(user_id)},
+                {"text": "Cancel", "callback_data": "admins"},
+            ]
+        ]
+    }
+
+
+def admin_remove_confirm_markup(user_id: int) -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "Yes, remove",
+                    "callback_data": "admrmok:{}".format(user_id),
+                },
+                {"text": "Cancel", "callback_data": "admins"},
+            ]
+        ]
+    }
 
 
 def parse_duration_hours(raw: str, max_hours: float) -> float:
@@ -240,8 +363,12 @@ def help_text(config: Config) -> str:
         "/new <duration> [max_devices] - create a key\n"
         "  duration: hours like 24, 24h, or days like 7d\n"
         "  max_devices: default 1, max {max_devices}\n"
-        "/keys [limit] - list recent keys created by this bot (1-30)\n"
+        "/keys [limit] - list active keys created by this bot (1-30)\n"
         "/delete <key> - delete a key created by this bot\n"
+        "/cleanup - remove deleted and expired keys\n"
+        "/admins - list bot admins\n"
+        "/addadmin <user_id> - allow another user (owner only)\n"
+        "/removeadmin <user_id> - remove a bot admin (owner only)\n"
         "/help - show this help\n"
         "Max duration: {max_duration} hours\n"
         "Max devices: {max_devices}\n"
@@ -283,6 +410,16 @@ def _extract_update(update: dict):
             or not isinstance(sender_id, int)
         ):
             return None
+        forward = message.get("forward_from")
+        forward_id = None
+        if isinstance(forward, dict):
+            candidate_forward = forward.get("id")
+            if (
+                not isinstance(candidate_forward, bool)
+                and isinstance(candidate_forward, int)
+                and candidate_forward > 0
+            ):
+                forward_id = candidate_forward
         return {
             "update_id": update_id,
             "chat_id": chat_id,
@@ -290,6 +427,7 @@ def _extract_update(update: dict):
             "text": text,
             "callback_id": None,
             "callback_data": None,
+            "forward_from_id": forward_id,
         }
 
     callback = update.get("callback_query")
@@ -321,6 +459,7 @@ def _extract_update(update: dict):
             "text": None,
             "callback_id": callback_id,
             "callback_data": data,
+            "forward_from_id": None,
         }
     return None
 
@@ -350,6 +489,15 @@ class BotService:
             notices.append((chat_id, warning))
         return notices
 
+    def _is_owner(self, sender_id: int) -> bool:
+        return sender_id in self.config.telegram_admin_ids
+
+    def _is_admin(self, sender_id: int) -> bool:
+        return self._is_owner(sender_id) or self.store.is_admin(sender_id)
+
+    def maintenance(self, grace_seconds: int = 86400) -> int:
+        return self.store.purge_stale_keys(grace_seconds=grace_seconds)
+
     def handle_update(self, update: dict) -> str | None:
         extracted = _extract_update(update)
         if extracted is None:
@@ -359,10 +507,30 @@ class BotService:
         sender_id = extracted["sender_id"]
         callback_data = extracted["callback_data"]
 
-        if sender_id not in self.config.telegram_admin_ids:
+        if not self._is_admin(sender_id):
             action = "button" if callback_data is not None else "message"
-            LOGGER.info("update=%s action=%s outcome=unauthorized", update_id, action)
-            return UNAUTHORIZED_REPLY
+            LOGGER.info("update=%s action=%s outcome=ignored", update_id, action)
+            return None
+
+        forward_from_id = extracted.get("forward_from_id")
+        if forward_from_id and self._is_owner(sender_id):
+            reserved = self.store.reserve_update(update_id, chat_id, "admadd")
+            if not reserved:
+                return None
+            self.store.mark_update_done(update_id)
+            if self.store.is_admin(forward_from_id):
+                return Reply(
+                    "User {} is already an admin.".format(forward_from_id),
+                    admins_markup(
+                        self.store.list_admins(),
+                        self.config.telegram_admin_ids,
+                        True,
+                    ),
+                )
+            return Reply(
+                "Add user {} as bot admin?".format(forward_from_id),
+                admin_add_confirm_markup(forward_from_id),
+            )
 
         if callback_data is not None:
             reserved = self.store.reserve_update(update_id, chat_id, "button")
@@ -391,7 +559,9 @@ class BotService:
 
         if command in ("start", "help"):
             self.store.mark_update_done(update_id)
-            return Reply(help_text(self.config), main_menu_markup())
+            return Reply(
+                help_text(self.config), main_menu_markup(self._is_owner(sender_id))
+            )
 
         if command == "new":
             return self._handle_new(update_id, sender_id, args)
@@ -402,8 +572,24 @@ class BotService:
         if command == "delete":
             return self._handle_delete(update_id, args)
 
+        if command == "cleanup":
+            self.store.mark_update_done(update_id)
+            return self._cleanup_reply()
+
+        if command == "admins":
+            self.store.mark_update_done(update_id)
+            return self._admins_reply(sender_id)
+
+        if command == "addadmin":
+            return self._handle_add_admin(update_id, sender_id, args)
+
+        if command == "removeadmin":
+            return self._handle_remove_admin(update_id, sender_id, args)
+
         self.store.mark_update_done(update_id)
-        return Reply(help_text(self.config), main_menu_markup())
+        return Reply(
+            help_text(self.config), main_menu_markup(self._is_owner(sender_id))
+        )
 
     def _handle_callback(
         self, update_id: int, chat_id: int, sender_id: int, data: str
@@ -443,7 +629,141 @@ class BotService:
 
             if action == "help":
                 self.store.mark_update_done(update_id)
-                return Reply(help_text(self.config), main_menu_markup())
+                return Reply(
+                    help_text(self.config),
+                    main_menu_markup(self._is_owner(sender_id)),
+                )
+
+            if action == "all":
+                self.store.mark_update_done(update_id)
+                return self._bulk_reply()
+
+            if action == "allext":
+                self.store.mark_update_done(update_id)
+                return Reply(
+                    "Extend all active keys by:",
+                    bulk_extend_markup(),
+                )
+
+            if action == "allextd" and len(parts) == 2:
+                hours = float(parts[1])
+                if not math.isfinite(hours) or hours <= 0:
+                    self.store.mark_update_done(update_id)
+                    return "Invalid duration."
+                return self._bulk_extend(update_id, hours)
+
+            if action == "alldev":
+                self.store.mark_update_done(update_id)
+                return Reply(
+                    "Set max devices for all active keys:",
+                    bulk_devices_markup(self.config.max_devices),
+                )
+
+            if action == "alldevs" and len(parts) == 2:
+                devices = parse_max_devices(parts[1], self.config.max_devices)
+                return self._bulk_devices(update_id, devices)
+
+            if action == "allreset":
+                self.store.mark_update_done(update_id)
+                return self._bulk_confirm(
+                    "reset", "Reset devices on all active keys?", sender_id
+                )
+
+            if action == "alltog":
+                self.store.mark_update_done(update_id)
+                return self._bulk_confirm(
+                    "tog", "Toggle every active key on/off?", sender_id
+                )
+
+            if action == "alldel":
+                self.store.mark_update_done(update_id)
+                return self._bulk_confirm(
+                    "del",
+                    "Delete all active keys from both systems? This cannot be undone.",
+                    sender_id,
+                )
+
+            if action == "allok" and len(parts) == 2:
+                return self._bulk_execute(update_id, parts[1])
+
+            if action == "clean":
+                self.store.mark_update_done(update_id)
+                return self._cleanup_confirm_reply()
+
+            if action == "cleanok":
+                return self._run_cleanup(update_id)
+
+            if action == "admins":
+                self.store.mark_update_done(update_id)
+                return self._admins_reply(sender_id)
+
+            if action == "admadd":
+                self.store.mark_update_done(update_id)
+                if not self._is_owner(sender_id):
+                    return Reply("Owner only.", self._menu(sender_id))
+                return Reply(
+                    "Send /addadmin <user_id> or forward a message from that "
+                    "user to this bot.",
+                    self._menu(sender_id),
+                )
+
+            if action == "admok" and len(parts) == 2:
+                user_id = int(parts[1])
+                if not self._is_owner(sender_id):
+                    self.store.mark_update_done(update_id)
+                    return Reply("Owner only.", self._menu(sender_id))
+                self.store.add_admin(user_id, sender_id)
+                self.store.mark_update_done(update_id)
+                return Reply(
+                    "User {} is now a bot admin.".format(user_id),
+                    admins_markup(
+                        self.store.list_admins(),
+                        self.config.telegram_admin_ids,
+                        True,
+                    ),
+                )
+
+            if action == "admrm" and len(parts) == 2:
+                user_id = int(parts[1])
+                if not self._is_owner(sender_id):
+                    self.store.mark_update_done(update_id)
+                    return Reply("Owner only.", self._menu(sender_id))
+                if not self.store.is_admin(user_id):
+                    self.store.mark_update_done(update_id)
+                    return Reply(
+                        "That user is not a bot admin.",
+                        admins_markup(
+                            self.store.list_admins(),
+                            self.config.telegram_admin_ids,
+                            True,
+                        ),
+                    )
+                self.store.mark_update_done(update_id)
+                return Reply(
+                    "Remove user {} from bot admins?".format(user_id),
+                    admin_remove_confirm_markup(user_id),
+                )
+
+            if action == "admrmok" and len(parts) == 2:
+                user_id = int(parts[1])
+                if not self._is_owner(sender_id):
+                    self.store.mark_update_done(update_id)
+                    return Reply("Owner only.", self._menu(sender_id))
+                removed = self.store.remove_admin(user_id)
+                self.store.mark_update_done(update_id)
+                text = (
+                    "Admin removed."
+                    if removed
+                    else "That user is not a bot admin."
+                )
+                return Reply(
+                    text,
+                    admins_markup(
+                        self.store.list_admins(),
+                        self.config.telegram_admin_ids,
+                        True,
+                    ),
+                )
 
             if action == "key" and len(parts) == 2:
                 self.store.mark_update_done(update_id)
@@ -507,10 +827,24 @@ class BotService:
 
         except (ValueError, TypeError):
             self.store.mark_update_done(update_id)
-            return Reply("Invalid button data.", main_menu_markup())
+            return Reply("Invalid button data.", self._menu(sender_id))
 
         self.store.mark_update_done(update_id)
-        return Reply(help_text(self.config), main_menu_markup())
+        return Reply(help_text(self.config), self._menu(sender_id))
+
+    def _menu(self, sender_id: int) -> dict:
+        return main_menu_markup(self._is_owner(sender_id))
+
+    def _bulk_confirm(self, action: str, prompt: str, sender_id: int) -> str:
+        total = self.store.count_active_keys()
+        if not total:
+            return Reply("No active keys.", self._menu(sender_id))
+        return Reply(
+            "{} ({} active key{})".format(
+                prompt, total, "" if total == 1 else "s"
+            ),
+            bulk_confirm_markup(action, "Yes, continue"),
+        )
 
     def _missing_key_reply(self, record: dict | None) -> str:
         if record is None:
@@ -535,6 +869,7 @@ class BotService:
         self, update_id: int, sender_id: int, hours: float, devices: int
     ) -> str:
         candidate = generate_candidate_key()
+        self.store.flush()
         if self.legacy is not None:
             try:
                 self.legacy.create_key(candidate, hours, devices, note="Telegram bot")
@@ -604,16 +939,15 @@ class BotService:
         return self._keys_reply(limit)
 
     def _keys_reply(self, limit: int) -> str:
-        items = self.store.list_issued_keys(limit)
+        items = self.store.list_active_keys(limit)
         if not items:
-            return Reply("No keys issued by this bot.", main_menu_markup())
-        lines = ["Recent keys:"]
+            return Reply("No active keys.", main_menu_markup())
+        lines = ["Active keys:"]
         for item in items:
-            line = "{} | {}h | devices {} | {}".format(
+            line = "{} | {}h | devices {}".format(
                 item["key_name"],
                 _format_number(item["duration_hours"]),
                 item["max_devices"],
-                "deleted" if item["deleted_at"] is not None else "active",
             )
             if item["expires_formatted"]:
                 line += " | expires {}".format(item["expires_formatted"])
@@ -647,60 +981,63 @@ class BotService:
             return "Usage: /delete <key>"
         return self._delete_key(update_id, args[0])
 
-    def _delete_key(self, update_id: int, key_name: str) -> str:
+    def _finish(self, update_id: int, status: str, error: str) -> None:
+        if status == "timeout":
+            self.store.mark_update_unknown(update_id, error)
+        else:
+            self.store.mark_update_done(update_id)
+
+    def _delete_key_core(self, key_name: str):
         record = self.store.get_issued_key(key_name)
         if record is None:
-            self.store.mark_update_done(update_id)
-            return "Key was not issued by this bot."
+            return "error", "Key was not issued by this bot."
         if record["deleted_at"] is not None:
-            self.store.mark_update_done(update_id)
-            return "Key already deleted."
+            return "error", "Key already deleted."
         if self.legacy is not None:
             try:
                 self.legacy.delete_key(key_name)
             except LegacyTimeout:
-                self.store.mark_update_unknown(update_id, "legacy timeout")
-                LOGGER.warning(
-                    "update=%s action=delete outcome=legacy_timeout", update_id
-                )
+                LOGGER.warning("action=delete outcome=legacy_timeout")
                 return (
+                    "timeout",
                     "Legacy admin request timed out; deletion may have completed "
-                    "there. Check legacy admin before retrying."
+                    "there. Check legacy admin before retrying.",
                 )
             except LegacyError:
-                self.store.mark_update_done(update_id)
-                LOGGER.warning(
-                    "update=%s action=delete outcome=legacy_error", update_id
-                )
-                return "Legacy admin error. Key not deleted."
+                LOGGER.warning("action=delete outcome=legacy_error")
+                return "error", "Legacy admin error. Key not deleted."
         try:
             self.live.delete_key(key_name)
         except LiveTimeout:
-            self.store.mark_update_unknown(update_id, "live timeout")
-            LOGGER.warning("update=%s action=delete outcome=timeout", update_id)
+            LOGGER.warning("action=delete outcome=timeout")
             return (
+                "timeout",
                 "Live request timed out; deletion may have completed on live. "
-                "Check live admin before retrying."
+                "Check live admin before retrying.",
             )
         except LiveError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=delete outcome=live_error", update_id)
-            return "Live API error. Key not marked deleted."
+            LOGGER.warning("action=delete outcome=live_error")
+            return "error", "Live API error. Key not marked deleted."
         self.store.mark_key_deleted(key_name)
-        self.store.mark_update_done(update_id)
-        LOGGER.info("update=%s action=delete outcome=deleted", update_id)
-        return Reply("Key deleted.", main_menu_markup())
+        return "ok", "Key deleted."
 
-    def _extend_key(
-        self, update_id: int, key_name: str, add_hours: float
-    ) -> str:
+    def _delete_key(self, update_id: int, key_name: str) -> str:
+        status, message = self._delete_key_core(key_name)
+        self._finish(update_id, status, "delete timeout")
+        if status == "ok":
+            LOGGER.info("update=%s action=delete outcome=deleted", update_id)
+            return Reply(message, main_menu_markup())
+        LOGGER.warning("update=%s action=delete outcome=failed", update_id)
+        return message
+
+    def _extend_key_core(
+        self, key_name: str, add_hours: float
+    ):
         record = self.store.get_issued_key(key_name)
         if record is None or record["deleted_at"] is not None:
-            self.store.mark_update_done(update_id)
-            return self._missing_key_reply(record)
+            return "error", self._missing_key_reply(record)
         if self.legacy is None or self.live_admin is None:
-            self.store.mark_update_done(update_id)
-            return "Admin action unavailable."
+            return "error", "Admin action unavailable."
         now = int(time.time())
         old_expiry = self._expiry_epoch(record)
         new_expiry = max(old_expiry, now) + int(add_hours * 3600)
@@ -713,31 +1050,30 @@ class BotService:
                 key_name, legacy_hours, max_devices, note="Telegram bot"
             )
         except LegacyTimeout:
-            self.store.mark_update_unknown(update_id, "legacy timeout")
-            LOGGER.warning("update=%s action=extend outcome=legacy_timeout", update_id)
+            LOGGER.warning("action=extend outcome=legacy_timeout")
             return (
+                "timeout",
                 "Legacy admin request timed out; key state may have changed. "
-                "Check legacy admin before retrying."
+                "Check legacy admin before retrying.",
             )
         except LegacyError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=extend outcome=legacy_error", update_id)
-            return "Legacy admin error. Key not extended. Check legacy admin."
+            LOGGER.warning("action=extend outcome=legacy_error")
+            return "error", "Legacy admin error. Key not extended. Check legacy admin."
 
         try:
             self.live_admin.renew_key(key_name, add_hours)
         except LiveTimeout:
-            self.store.mark_update_unknown(update_id, "live admin timeout")
-            LOGGER.warning("update=%s action=extend outcome=live_timeout", update_id)
+            LOGGER.warning("action=extend outcome=live_timeout")
             return (
+                "timeout",
                 "Live admin request timed out; legacy was extended, live may "
-                "have been extended too. Check live admin before retrying."
+                "have been extended too. Check live admin before retrying.",
             )
         except LiveError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=extend outcome=live_error", update_id)
+            LOGGER.warning("action=extend outcome=live_error")
             return (
-                "Legacy was extended, but live admin failed. Check live admin."
+                "error",
+                "Legacy was extended, but live admin failed. Check live admin.",
             )
 
         new_duration = float(record["duration_hours"]) + add_hours
@@ -747,34 +1083,37 @@ class BotService:
             expires_at=new_expiry,
             expires_formatted=_format_expiry(new_expiry),
         )
-        self.store.mark_update_done(update_id)
-        LOGGER.info("update=%s action=extend outcome=extended", update_id)
-        return Reply(
+        return (
+            "ok",
             "Key extended by {} hours. Legacy devices may need to re-activate.\n"
             "Key: {}\nMax devices: {}".format(
                 _format_number(add_hours), key_name, max_devices
             ),
-            key_action_markup(key_name),
         )
 
-    def _change_devices(
-        self, update_id: int, key_name: str, devices: int
+    def _extend_key(
+        self, update_id: int, key_name: str, add_hours: float
     ) -> str:
+        status, message = self._extend_key_core(key_name, add_hours)
+        self._finish(update_id, status, "extend timeout")
+        if status == "ok":
+            LOGGER.info("update=%s action=extend outcome=extended", update_id)
+            return Reply(message, key_action_markup(key_name))
+        LOGGER.warning("update=%s action=extend outcome=failed", update_id)
+        return message
+
+    def _change_devices_core(
+        self, key_name: str, devices: int
+    ):
         record = self.store.get_issued_key(key_name)
         if record is None or record["deleted_at"] is not None:
-            self.store.mark_update_done(update_id)
-            return self._missing_key_reply(record)
+            return "error", self._missing_key_reply(record)
         if self.legacy is None:
-            self.store.mark_update_done(update_id)
-            return "Admin action unavailable."
+            return "error", "Admin action unavailable."
         now = int(time.time())
         expiry = self._expiry_epoch(record)
         if expiry <= now:
-            self.store.mark_update_done(update_id)
-            return Reply(
-                "Key expired. Extend it first.",
-                key_action_markup(key_name),
-            )
+            return "error", "Key expired. Extend it first."
         remaining_hours = max(1, math.ceil((expiry - now) / 3600.0))
 
         try:
@@ -783,32 +1122,31 @@ class BotService:
                 key_name, remaining_hours, devices, note="Telegram bot"
             )
         except LegacyTimeout:
-            self.store.mark_update_unknown(update_id, "legacy timeout")
-            LOGGER.warning("update=%s action=devices outcome=legacy_timeout", update_id)
+            LOGGER.warning("action=devices outcome=legacy_timeout")
             return (
+                "timeout",
                 "Legacy admin request timed out; key state may have changed. "
-                "Check legacy admin before retrying."
+                "Check legacy admin before retrying.",
             )
         except LegacyError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=devices outcome=legacy_error", update_id)
-            return "Legacy admin error. Devices not changed."
+            LOGGER.warning("action=devices outcome=legacy_error")
+            return "error", "Legacy admin error. Devices not changed."
 
         try:
             self.live.delete_key(key_name)
             result = self.live.create_key(key_name, remaining_hours, devices)
         except LiveTimeout:
-            self.store.mark_update_unknown(update_id, "live timeout")
-            LOGGER.warning("update=%s action=devices outcome=live_timeout", update_id)
+            LOGGER.warning("action=devices outcome=live_timeout")
             return (
+                "timeout",
                 "Live request timed out; key state may have changed. "
-                "Check live admin before retrying."
+                "Check live admin before retrying.",
             )
         except LiveError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=devices outcome=live_error", update_id)
+            LOGGER.warning("action=devices outcome=live_error")
             return (
-                "Legacy updated, but live API failed. Check live admin."
+                "error",
+                "Legacy updated, but live API failed. Check live admin.",
             )
 
         new_expiry = now + int(remaining_hours * 3600)
@@ -819,94 +1157,351 @@ class BotService:
             expires_at=new_expiry,
             expires_formatted=expires or _format_expiry(new_expiry),
         )
-        self.store.mark_update_done(update_id)
-        LOGGER.info("update=%s action=devices outcome=updated", update_id)
-        return Reply(
+        return (
+            "ok",
             "Devices updated. Devices were reset.\n"
             "Key: {}\nMax devices: {}".format(key_name, devices),
-            key_action_markup(key_name),
         )
 
-    def _reset_devices(self, update_id: int, key_name: str) -> str:
+    def _change_devices(
+        self, update_id: int, key_name: str, devices: int
+    ) -> str:
+        status, message = self._change_devices_core(key_name, devices)
+        self._finish(update_id, status, "devices timeout")
+        if status == "ok":
+            LOGGER.info("update=%s action=devices outcome=updated", update_id)
+            return Reply(message, key_action_markup(key_name))
+        LOGGER.warning("update=%s action=devices outcome=failed", update_id)
+        return message
+
+    def _reset_devices_core(self, key_name: str):
         record = self.store.get_issued_key(key_name)
         if record is None or record["deleted_at"] is not None:
-            self.store.mark_update_done(update_id)
-            return self._missing_key_reply(record)
+            return "error", self._missing_key_reply(record)
         if self.legacy is None or self.live_admin is None:
-            self.store.mark_update_done(update_id)
-            return "Admin action unavailable."
+            return "error", "Admin action unavailable."
         try:
             self.live_admin.reset_devices(key_name)
         except LiveTimeout:
-            self.store.mark_update_unknown(update_id, "live admin timeout")
-            LOGGER.warning("update=%s action=reset outcome=live_timeout", update_id)
+            LOGGER.warning("action=reset outcome=live_timeout")
             return (
+                "timeout",
                 "Live admin request timed out; reset may have completed. "
-                "Check live admin before retrying."
+                "Check live admin before retrying.",
             )
         except LiveError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=reset outcome=live_error", update_id)
-            return "Live admin error. Devices not reset."
+            LOGGER.warning("action=reset outcome=live_error")
+            return "error", "Live admin error. Devices not reset."
         try:
             self.legacy.reset_devices(key_name)
         except LegacyTimeout:
-            self.store.mark_update_unknown(update_id, "legacy timeout")
-            LOGGER.warning("update=%s action=reset outcome=legacy_timeout", update_id)
+            LOGGER.warning("action=reset outcome=legacy_timeout")
             return (
+                "timeout",
                 "Legacy admin request timed out; live was reset, legacy may "
-                "have been reset too. Check legacy admin."
+                "have been reset too. Check legacy admin.",
             )
         except LegacyError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=reset outcome=legacy_error", update_id)
-            return "Live reset done, but legacy admin failed. Check legacy admin."
-        self.store.mark_update_done(update_id)
-        LOGGER.info("update=%s action=reset outcome=reset", update_id)
-        return Reply(
-            "Devices reset in both systems.\nKey: {}".format(key_name),
-            key_action_markup(key_name),
-        )
+            LOGGER.warning("action=reset outcome=legacy_error")
+            return (
+                "error",
+                "Live reset done, but legacy admin failed. Check legacy admin.",
+            )
+        return "ok", "Devices reset in both systems.\nKey: {}".format(key_name)
 
-    def _toggle_key(self, update_id: int, key_name: str) -> str:
+    def _reset_devices(self, update_id: int, key_name: str) -> str:
+        status, message = self._reset_devices_core(key_name)
+        self._finish(update_id, status, "reset timeout")
+        if status == "ok":
+            LOGGER.info("update=%s action=reset outcome=reset", update_id)
+            return Reply(message, key_action_markup(key_name))
+        LOGGER.warning("update=%s action=reset outcome=failed", update_id)
+        return message
+
+    def _toggle_key_core(self, key_name: str):
         record = self.store.get_issued_key(key_name)
         if record is None or record["deleted_at"] is not None:
-            self.store.mark_update_done(update_id)
-            return self._missing_key_reply(record)
+            return "error", self._missing_key_reply(record)
         if self.legacy is None or self.live_admin is None:
-            self.store.mark_update_done(update_id)
-            return "Admin action unavailable."
+            return "error", "Admin action unavailable."
         try:
             self.live_admin.toggle_key(key_name)
         except LiveTimeout:
-            self.store.mark_update_unknown(update_id, "live admin timeout")
-            LOGGER.warning("update=%s action=toggle outcome=live_timeout", update_id)
+            LOGGER.warning("action=toggle outcome=live_timeout")
             return (
+                "timeout",
                 "Live admin request timed out; toggle may have completed. "
-                "Check live admin before retrying."
+                "Check live admin before retrying.",
             )
         except LiveError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=toggle outcome=live_error", update_id)
-            return "Live admin error. Key state not changed."
+            LOGGER.warning("action=toggle outcome=live_error")
+            return "error", "Live admin error. Key state not changed."
         try:
             self.legacy.toggle_active(key_name)
         except LegacyTimeout:
-            self.store.mark_update_unknown(update_id, "legacy timeout")
-            LOGGER.warning("update=%s action=toggle outcome=legacy_timeout", update_id)
+            LOGGER.warning("action=toggle outcome=legacy_timeout")
             return (
+                "timeout",
                 "Legacy admin request timed out; live was toggled, legacy may "
-                "have changed too. Check legacy admin."
+                "have changed too. Check legacy admin.",
             )
         except LegacyError:
-            self.store.mark_update_done(update_id)
-            LOGGER.warning("update=%s action=toggle outcome=legacy_error", update_id)
-            return "Live toggled, but legacy admin failed. Check legacy admin."
-        self.store.mark_update_done(update_id)
-        LOGGER.info("update=%s action=toggle outcome=toggled", update_id)
+            LOGGER.warning("action=toggle outcome=legacy_error")
+            return (
+                "error",
+                "Live toggled, but legacy admin failed. Check legacy admin.",
+            )
+        return "ok", "Key toggled in both systems.\nKey: {}".format(key_name)
+
+    def _toggle_key(self, update_id: int, key_name: str) -> str:
+        status, message = self._toggle_key_core(key_name)
+        self._finish(update_id, status, "toggle timeout")
+        if status == "ok":
+            LOGGER.info("update=%s action=toggle outcome=toggled", update_id)
+            return Reply(message, key_action_markup(key_name))
+        LOGGER.warning("update=%s action=toggle outcome=failed", update_id)
+        return message
+
+    def _bulk_reply(self) -> str:
+        total = self.store.count_active_keys()
+        if not total:
+            return Reply("No active keys.", main_menu_markup())
         return Reply(
-            "Key toggled in both systems.\nKey: {}".format(key_name),
-            key_action_markup(key_name),
+            "Active keys: {}\nChoose a bulk action:".format(total),
+            bulk_markup(),
+        )
+
+    def _bulk_records(self) -> list[dict]:
+        return self.store.list_active_keys(limit=BULK_LIMIT)
+
+    def _bulk_summary(
+        self, label: str, ok: int, failed: list[tuple[str, str]], timed_out: bool
+    ) -> str:
+        lines = [
+            "{}: {} ok, {} failed.".format(label, ok, len(failed))
+        ]
+        for key_name, reason in failed[:5]:
+            lines.append("- {}: {}".format(key_name, reason))
+        if len(failed) > 5:
+            lines.append("- ... and {} more".format(len(failed) - 5))
+        if timed_out:
+            lines.append(
+                "Stopped after a timeout; check admin panels before retrying."
+            )
+        return "\n".join(lines)
+
+    def _bulk_extend(self, update_id: int, add_hours: float) -> str:
+        records = self._bulk_records()
+        if not records:
+            self.store.mark_update_done(update_id)
+            return Reply("No active keys.", main_menu_markup())
+        self.store.flush()
+        ok = 0
+        failed: list[tuple[str, str]] = []
+        timed_out = False
+        for record in records:
+            key_name = record["key_name"]
+            status, message = self._extend_key_core(key_name, add_hours)
+            if status == "ok":
+                ok += 1
+            elif status == "timeout":
+                timed_out = True
+                failed.append((key_name, "timeout"))
+                break
+            else:
+                failed.append((key_name, message))
+        self._finish(update_id, "timeout" if timed_out else "ok", "bulk extend timeout")
+        LOGGER.info("update=%s action=bulk_extend outcome=done ok=%s", update_id, ok)
+        return Reply(
+            self._bulk_summary(
+                "Extend all +{}h".format(_format_number(add_hours)),
+                ok,
+                failed,
+                timed_out,
+            ),
+            main_menu_markup(),
+        )
+
+    def _bulk_devices(self, update_id: int, devices: int) -> str:
+        records = self._bulk_records()
+        if not records:
+            self.store.mark_update_done(update_id)
+            return Reply("No active keys.", main_menu_markup())
+        self.store.flush()
+        ok = 0
+        failed: list[tuple[str, str]] = []
+        timed_out = False
+        for record in records:
+            key_name = record["key_name"]
+            status, message = self._change_devices_core(key_name, devices)
+            if status == "ok":
+                ok += 1
+            elif status == "timeout":
+                timed_out = True
+                failed.append((key_name, "timeout"))
+                break
+            else:
+                failed.append((key_name, message))
+        self._finish(update_id, "timeout" if timed_out else "ok", "bulk devices timeout")
+        LOGGER.info("update=%s action=bulk_devices outcome=done ok=%s", update_id, ok)
+        return Reply(
+            self._bulk_summary(
+                "Devices all -> {}".format(devices), ok, failed, timed_out
+            ),
+            main_menu_markup(),
+        )
+
+    def _bulk_execute(self, update_id: int, action: str) -> str:
+        cores = {
+            "reset": (self._reset_devices_core, "Reset all devices"),
+            "tog": (self._toggle_key_core, "Toggle all"),
+            "del": (self._delete_key_core, "Delete all"),
+        }
+        if action not in cores:
+            self.store.mark_update_done(update_id)
+            return Reply("Invalid bulk action.", main_menu_markup())
+        core, label = cores[action]
+        records = self._bulk_records()
+        if not records:
+            self.store.mark_update_done(update_id)
+            return Reply("No active keys.", main_menu_markup())
+        self.store.flush()
+        ok = 0
+        failed: list[tuple[str, str]] = []
+        timed_out = False
+        for record in records:
+            key_name = record["key_name"]
+            status, message = core(key_name)
+            if status == "ok":
+                ok += 1
+            elif status == "timeout":
+                timed_out = True
+                failed.append((key_name, "timeout"))
+                break
+            else:
+                failed.append((key_name, message))
+        self._finish(update_id, "timeout" if timed_out else "ok", "bulk action timeout")
+        LOGGER.info(
+            "update=%s action=bulk_%s outcome=done ok=%s", update_id, action, ok
+        )
+        return Reply(
+            self._bulk_summary(label, ok, failed, timed_out),
+            main_menu_markup(),
+        )
+
+    def _cleanup_counts(self):
+        now = int(time.time())
+        inactive = self.store.list_inactive_keys(now)
+        expired = 0
+        deleted = 0
+        for record in inactive:
+            if record["deleted_at"] is not None:
+                deleted += 1
+            else:
+                expired += 1
+        return inactive, deleted, expired
+
+    def _cleanup_confirm_reply(self) -> str:
+        inactive, deleted, expired = self._cleanup_counts()
+        if not inactive:
+            return Reply("Nothing to clean up.", main_menu_markup())
+        return Reply(
+            "Clean up {} key(s)?\nDeleted: {}\nExpired: {}\n"
+            "Expired keys are removed from both systems first.".format(
+                len(inactive), deleted, expired
+            ),
+            cleanup_confirm_markup(),
+        )
+
+    def _cleanup_reply(self) -> str:
+        return self._cleanup_confirm_reply()
+
+    def _run_cleanup(self, update_id: int) -> str:
+        inactive, deleted, expired = self._cleanup_counts()
+        if not inactive:
+            self.store.mark_update_done(update_id)
+            return Reply("Nothing to clean up.", main_menu_markup())
+        remote_ok = 0
+        remote_failed = 0
+        for record in inactive:
+            if record["deleted_at"] is not None:
+                continue
+            key_name = record["key_name"]
+            try:
+                if self.legacy is not None:
+                    self.legacy.delete_key(key_name)
+                self.live.delete_key(key_name)
+                remote_ok += 1
+            except (LegacyError, LegacyTimeout, LiveError, LiveTimeout):
+                remote_failed += 1
+        removed = self.store.purge_keys(
+            [record["key_name"] for record in inactive]
+        )
+        self.store.mark_update_done(update_id)
+        LOGGER.info(
+            "update=%s action=cleanup outcome=done removed=%s", update_id, removed
+        )
+        return Reply(
+            "Removed {} key(s).\nRemote deletes: {} ok, {} failed.".format(
+                removed, remote_ok, remote_failed
+            ),
+            main_menu_markup(),
+        )
+
+    def _admins_reply(self, sender_id: int) -> str:
+        owners = sorted(self.config.telegram_admin_ids)
+        admins = self.store.list_admins()
+        lines = ["Owners (config):"]
+        for owner_id in owners:
+            lines.append("- {}".format(owner_id))
+        if admins:
+            lines.append("Bot admins:")
+            for admin in admins:
+                lines.append("- {}".format(admin["user_id"]))
+        else:
+            lines.append("Bot admins: none")
+        prompt = "Tap a button to manage admins."
+        return Reply(
+            "\n".join(lines) + "\n" + prompt,
+            admins_markup(admins, self.config.telegram_admin_ids, self._is_owner(sender_id)),
+        )
+
+    def _handle_add_admin(
+        self, update_id: int, sender_id: int, args: list[str]
+    ) -> str:
+        self.store.mark_update_done(update_id)
+        if not self._is_owner(sender_id):
+            return Reply("Owner only.", self._menu(sender_id))
+        if len(args) != 1 or not re.fullmatch(r"[1-9]\d*", args[0]):
+            return Reply("Usage: /addadmin <user_id>", self._menu(sender_id))
+        user_id = int(args[0])
+        if self.store.is_admin(user_id):
+            return Reply(
+                "User {} is already a bot admin.".format(user_id),
+                self._menu(sender_id),
+            )
+        self.store.add_admin(user_id, sender_id)
+        LOGGER.info("update=%s action=addadmin outcome=added", update_id)
+        return Reply(
+            "User {} is now a bot admin.".format(user_id),
+            self._menu(sender_id),
+        )
+
+    def _handle_remove_admin(
+        self, update_id: int, sender_id: int, args: list[str]
+    ) -> str:
+        self.store.mark_update_done(update_id)
+        if not self._is_owner(sender_id):
+            return Reply("Owner only.", self._menu(sender_id))
+        if len(args) != 1 or not re.fullmatch(r"[1-9]\d*", args[0]):
+            return Reply("Usage: /removeadmin <user_id>", self._menu(sender_id))
+        user_id = int(args[0])
+        if user_id in self.config.telegram_admin_ids:
+            return Reply("Cannot remove a config owner.", self._menu(sender_id))
+        removed = self.store.remove_admin(user_id)
+        return Reply(
+            "Admin removed." if removed else "That user is not a bot admin.",
+            self._menu(sender_id),
         )
 
 

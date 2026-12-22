@@ -2,7 +2,7 @@
 
 Telegram bot that creates and manages M1NX license keys for one owner. It talks to the live site only over outbound HTTPS. The code uses the Python 3 standard library and SQLite, with no third-party packages.
 
-A key created with the bot works in both places at once. The bot writes it to the live database through the bot API at `https://m1nxvip.site/112244.php?bot_api=1` and to the legacy panel at `https://m1nxvip.site/1122.php`, so existing M1NX apps accept it. Key actions (extend, devices, reset devices, toggle, delete) update both systems.
+A key created with the bot works in both places at once. The bot writes it to the live database through the live bot API and to the legacy panel, so existing M1NX apps accept it. Key actions (extend, devices, reset devices, toggle, delete) update both systems.
 
 ## How access works
 
@@ -43,7 +43,7 @@ $EDITOR ~/.config/m1nx-bot/config.env
 chmod 600 ~/.config/m1nx-bot/config.env
 ```
 
-Fill it with fresh values. The four secrets below are plain placeholders; replace each one with your own value. Do not commit real values.
+Fill it with fresh values. Every value below is a plain placeholder; replace each one with your own. Do not commit real values.
 
 ```env
 TELEGRAM_BOT_TOKEN=your_botfather_token
@@ -51,11 +51,15 @@ TELEGRAM_ADMIN_IDS=your_telegram_user_id
 LIVE_BOT_API_KEY=your_live_bot_api_key
 LEGACY_ADMIN_PASSWORD=your_legacy_panel_password
 LIVE_ADMIN_PASSWORD=your_live_panel_password
-LIVE_API_URL=https://m1nxvip.site/112244.php?bot_api=1
+LIVE_API_URL=https://your-site.example/your_bot_api_path?bot_api=1
+LEGACY_ADMIN_URL=https://your-site.example/your_legacy_panel_path
+LIVE_ADMIN_URL=https://your-site.example/your_live_admin_path
 BOT_MAX_DURATION_HOURS=8760
 BOT_MAX_DEVICES=100
 BOT_REQUEST_TIMEOUT=20
 ```
+
+All three URLs must use HTTPS. `LIVE_API_URL` must include the `bot_api=1` query flag.
 
 `TELEGRAM_ADMIN_IDS` takes comma-separated numeric Telegram user IDs.
 
@@ -88,6 +92,9 @@ Add these repository secrets under Settings, Secrets and variables, Actions:
 - `TELEGRAM_BOT_TOKEN`
 - `TELEGRAM_ADMIN_IDS`
 - `LIVE_BOT_API_KEY`
+- `LIVE_API_URL`
+- `LEGACY_ADMIN_URL`
+- `LIVE_ADMIN_URL`
 - `LEGACY_ADMIN_PASSWORD`
 - `LIVE_ADMIN_PASSWORD`
 - `STATE_ENCRYPTION_KEY`, at least 32 characters, for example from `python3 -c "import secrets; print(secrets.token_hex(32))"`

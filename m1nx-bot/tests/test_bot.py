@@ -24,7 +24,9 @@ BASE_ENV = {
     "LIVE_BOT_API_KEY": "live-secret-api-key-123",
     "LEGACY_ADMIN_PASSWORD": "legacy-secret-password-123",
     "LIVE_ADMIN_PASSWORD": "live-admin-secret-password-123",
-    "LIVE_API_URL": "https://m1nxvip.site/112244.php?bot_api=1",
+    "LIVE_API_URL": "https://api.example.test/bot?bot_api=1",
+    "LEGACY_ADMIN_URL": "https://legacy.example.test/panel",
+    "LIVE_ADMIN_URL": "https://live.example.test/panel",
     "BOT_MAX_DURATION_HOURS": "8760",
     "BOT_MAX_DEVICES": "100",
     "BOT_REQUEST_TIMEOUT": "20",
@@ -79,7 +81,9 @@ def make_config(**overrides):
         "telegram_bot_token": "123456:telegram-secret-token",
         "telegram_admin_ids": frozenset({123}),
         "live_bot_api_key": "live-secret-api-key-123",
-        "live_api_url": "https://m1nxvip.site/112244.php?bot_api=1",
+        "live_api_url": "https://api.example.test/bot?bot_api=1",
+        "legacy_admin_url": "https://legacy.example.test/panel",
+        "live_admin_url": "https://live.example.test/panel",
         "max_duration_hours": 8760.0,
         "max_devices": 100,
         "request_timeout": 20.0,
@@ -131,7 +135,7 @@ class BotLoopTest(unittest.TestCase):
         self.assertIn("/new <duration> [max_devices]", reply)
         self.assertEqual(self.store.get_meta("telegram_offset"), "11")
 
-    def test_unauthorized_update_persists_no_offset_or_reservation(self):
+    def test_unauthorized_update_is_ignored_and_advances_offset(self):
         self.telegram.updates = [make_update(10, "/new 24", sender=999)]
         runtime_offset = {}
         count = bot.process_available_updates(
@@ -141,10 +145,11 @@ class BotLoopTest(unittest.TestCase):
             runtime_offset=runtime_offset,
         )
         self.assertEqual(count, 1)
-        self.assertEqual(self.telegram.sent[0][1], "Not authorized.")
-        self.assertIsNone(self.store.get_meta("telegram_offset"))
+        self.assertEqual(self.telegram.sent, [])
+        self.assertEqual(self.store.get_meta("telegram_offset"), "11")
         self.assertEqual(runtime_offset.get("offset"), 11)
         self.assertEqual(self.live.create_calls, [])
+        self.assertEqual(self.store.recover_pending_updates(), [])
 
     def test_process_new_update_sends_copy_key_button(self):
         self.telegram.updates = [make_update(10, "/new 24")]

@@ -112,7 +112,7 @@ class LegacyAdminClientTest(unittest.TestCase):
 
     def make_client(self, mock, timeout=20.0):
         return legacy.LegacyAdminClient(
-            mock.base_url + "/1122.php",
+            mock.base_url + "/legacy-panel",
             self.PASSWORD,
             request_timeout=timeout,
             allow_insecure_loopback=True,
@@ -286,11 +286,10 @@ class LegacyAdminClientTest(unittest.TestCase):
 
     def test_rejects_insecure_non_loopback_url_and_missing_password(self):
         with self.assertRaises(legacy.LegacyError):
-            legacy.LegacyAdminClient("http://example.com/1122.php", "pw")
+            legacy.LegacyAdminClient("http://example.com/panel", "pw")
+        legacy.LegacyAdminClient("https://example.com/any/path", "pw")
         with self.assertRaises(legacy.LegacyError):
-            legacy.LegacyAdminClient("https://example.com/other.php", "pw")
-        with self.assertRaises(legacy.LegacyError):
-            legacy.LegacyAdminClient("https://example.com/1122.php", "")
+            legacy.LegacyAdminClient("https://example.com/panel", "")
 
 
 if __name__ == "__main__":

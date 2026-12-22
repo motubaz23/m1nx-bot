@@ -84,7 +84,7 @@ class LiveClientTest(unittest.TestCase):
 
     def make_client(self, mock, timeout=20.0):
         return live.LiveClient(
-            mock.base_url + "/112244.php?bot_api=1",
+            mock.base_url + "/bot-api?bot_api=1",
             self.API_KEY,
             request_timeout=timeout,
             allow_insecure_loopback=True,
@@ -102,7 +102,7 @@ class LiveClientTest(unittest.TestCase):
         self.assertEqual(result["expires_formatted"], "2026-12-22 00:00:00")
         self.assertEqual(len(mock.requests), 1)
         request = mock.requests[0]
-        self.assertEqual(request["path"], "/112244.php?bot_api=1")
+        self.assertEqual(request["path"], "/bot-api?bot_api=1")
         self.assertEqual(request["content_type"], "application/json")
         self.assertEqual(
             request["body"],
@@ -190,7 +190,7 @@ class LiveClientTest(unittest.TestCase):
                 b"",
             )) as redirector:
                 client = live.LiveClient(
-                    redirector.base_url + "/112244.php?bot_api=1",
+                    redirector.base_url + "/bot-api?bot_api=1",
                     self.API_KEY,
                     allow_insecure_loopback=True,
                 )
@@ -223,25 +223,24 @@ class LiveClientTest(unittest.TestCase):
 
     def test_constructor_validates_url(self):
         bad_urls = [
-            "http://m1nxvip.site/112244.php?bot_api=1",
-            "https://m1nxvip.site/other.php?bot_api=1",
-            "https://m1nxvip.site/112244.php",
-            "https://m1nxvip.site/112244.php?bot_api=0",
+            "http://api.example.test/bot?bot_api=1",
+            "https://api.example.test/bot",
+            "https://api.example.test/bot?bot_api=0",
         ]
         for url in bad_urls:
             with self.assertRaises(live.LiveError):
                 live.LiveClient(url, self.API_KEY)
         with self.assertRaises(live.LiveError):
             live.LiveClient(
-                "http://example.com/112244.php?bot_api=1",
+                "http://example.com/bot?bot_api=1",
                 self.API_KEY,
                 allow_insecure_loopback=True,
             )
         live.LiveClient(
-            "https://m1nxvip.site/112244.php?bot_api=1", self.API_KEY
+            "https://api.example.test/any/path?bot_api=1", self.API_KEY
         )
         live.LiveClient(
-            "http://127.0.0.1:1/112244.php?bot_api=1",
+            "http://127.0.0.1:1/bot?bot_api=1",
             self.API_KEY,
             allow_insecure_loopback=True,
         )

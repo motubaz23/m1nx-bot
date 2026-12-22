@@ -44,8 +44,8 @@ class LiveClient:
         query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
         if not scheme_ok or not hostname:
             raise LiveError("Live API URL must use https with a hostname")
-        if parts.path != "/112244.php" or query.get("bot_api") != ["1"]:
-            raise LiveError("Live API URL must point to /112244.php?bot_api=1")
+        if query.get("bot_api") != ["1"]:
+            raise LiveError("Live API URL must include bot_api=1")
         self.base_url = base_url
         self.api_key = api_key
         self.request_timeout = float(request_timeout)

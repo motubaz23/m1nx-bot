@@ -7,7 +7,7 @@ import sys
 import time
 
 import github_state
-from commands import UNAUTHORIZED_REPLY, BotService
+from commands import BotService
 from config import Config, ConfigError, load_config
 from github_state import StateSyncError
 from legacy import LegacyAdminClient
@@ -105,13 +105,13 @@ def process_available_updates(
         update_id = update.get("update_id")
         if isinstance(update_id, bool) or not isinstance(update_id, int):
             continue
-        reply = service.handle_update(update)
         callback_id = _callback_id_from_update(update)
         if callback_id is not None:
             try:
                 telegram.answer_callback_query(callback_id)
             except TelegramError:
                 LOGGER.warning("answer_callback_query failed update=%s", update_id)
+        reply = service.handle_update(update)
         if reply is not None:
             chat_id = _chat_id_from_update(update)
             if chat_id is not None:
@@ -131,9 +131,9 @@ def process_available_updates(
                     )
         next_offset = update_id + 1
         if offset is None or next_offset > offset:
-            if reply is not None and reply != UNAUTHORIZED_REPLY:
-                store.set_meta("telegram_offset", str(next_offset))
+            store.set_meta("telegram_offset", str(next_offset))
             offset = next_offset
+        store.flush()
         count += 1
     if runtime_offset is not None:
         runtime_offset["offset"] = offset
@@ -240,12 +240,12 @@ def main(argv: list[str] | None = None) -> int:
                 request_timeout=config.request_timeout,
             )
             legacy_client = LegacyAdminClient(
-                "https://m1nxvip.site/1122.php",
+                config.legacy_admin_url,
                 config.legacy_admin_password,
                 request_timeout=config.request_timeout,
             )
             live_admin_client = LiveAdminClient(
-                "https://m1nxvip.site/112244.php",
+                config.live_admin_url,
                 config.live_admin_password,
                 request_timeout=config.request_timeout,
             )
@@ -278,6 +278,13 @@ def main(argv: list[str] | None = None) -> int:
         runtime_offset: dict = {}
         try:
             _send_recovery_notices(service, telegram_client)
+            try:
+                removed = service.maintenance()
+                if removed:
+                    logger.info("auto cleanup removed=%s", removed)
+            except Exception:
+                logger.warning("auto cleanup failed")
+            last_maintenance = time.monotonic()
             while True:
                 try:
                     process_available_updates(
@@ -288,6 +295,14 @@ def main(argv: list[str] | None = None) -> int:
                         runtime_offset=runtime_offset,
                     )
                     backoff = 3
+                    if time.monotonic() - last_maintenance >= 1800:
+                        try:
+                            removed = service.maintenance()
+                            if removed:
+                                logger.info("auto cleanup removed=%s", removed)
+                        except Exception:
+                            logger.warning("auto cleanup failed")
+                        last_maintenance = time.monotonic()
                 except TelegramError:
                     logger.warning("telegram polling failed; retrying")
                     time.sleep(backoff)

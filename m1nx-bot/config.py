@@ -16,7 +16,9 @@ class Config:
     telegram_bot_token: str
     telegram_admin_ids: frozenset[int]
     live_bot_api_key: str
-    live_api_url: str = "https://m1nxvip.site/112244.php?bot_api=1"
+    live_api_url: str = ""
+    legacy_admin_url: str = ""
+    live_admin_url: str = ""
     legacy_admin_password: str = ""
     live_admin_password: str = ""
     max_duration_hours: float = 8760.0
@@ -31,6 +33,8 @@ ENV_KEYS = {
     "LEGACY_ADMIN_PASSWORD",
     "LIVE_ADMIN_PASSWORD",
     "LIVE_API_URL",
+    "LEGACY_ADMIN_URL",
+    "LIVE_ADMIN_URL",
     "BOT_MAX_DURATION_HOURS",
     "BOT_MAX_DEVICES",
     "BOT_REQUEST_TIMEOUT",
@@ -40,12 +44,14 @@ REQUIRED_KEYS = {
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_ADMIN_IDS",
     "LIVE_BOT_API_KEY",
+    "LIVE_API_URL",
+    "LEGACY_ADMIN_URL",
+    "LIVE_ADMIN_URL",
     "LEGACY_ADMIN_PASSWORD",
     "LIVE_ADMIN_PASSWORD",
 }
 
 DEFAULTS = {
-    "LIVE_API_URL": "https://m1nxvip.site/112244.php?bot_api=1",
     "BOT_MAX_DURATION_HOURS": "8760",
     "BOT_MAX_DEVICES": "100",
     "BOT_REQUEST_TIMEOUT": "20",
@@ -74,15 +80,19 @@ def _parse_env_file(path: str) -> dict[str, str]:
     return values
 
 
-def _validate_url(url: str) -> str:
+def _validate_url(url: str, name: str) -> str:
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
-        raise ConfigError("LIVE_API_URL is invalid")
+        raise ConfigError("{} is invalid".format(name))
     if parts.scheme != "https" or not parts.hostname:
-        raise ConfigError("LIVE_API_URL must use https with a hostname")
-    if parts.path != "/112244.php":
-        raise ConfigError("LIVE_API_URL path must be /112244.php")
+        raise ConfigError("{} must use https with a hostname".format(name))
+    return url
+
+
+def _validate_live_api_url(url: str) -> str:
+    url = _validate_url(url, "LIVE_API_URL")
+    parts = urllib.parse.urlsplit(url)
     query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
     if query.get("bot_api") != ["1"]:
         raise ConfigError("LIVE_API_URL must include bot_api=1")
@@ -146,7 +156,13 @@ def load_config(path: str | os.PathLike) -> Config:
     if not admin_ids:
         raise ConfigError("TELEGRAM_ADMIN_IDS must not be empty")
 
-    live_url = _validate_url(values["LIVE_API_URL"])
+    live_url = _validate_live_api_url(values["LIVE_API_URL"])
+    legacy_admin_url = _validate_url(
+        values["LEGACY_ADMIN_URL"], "LEGACY_ADMIN_URL"
+    )
+    live_admin_url = _validate_url(
+        values["LIVE_ADMIN_URL"], "LIVE_ADMIN_URL"
+    )
     max_duration = _parse_positive_float(
         values["BOT_MAX_DURATION_HOURS"], "BOT_MAX_DURATION_HOURS"
     )
@@ -162,6 +178,8 @@ def load_config(path: str | os.PathLike) -> Config:
         telegram_admin_ids=frozenset(admin_ids),
         live_bot_api_key=values["LIVE_BOT_API_KEY"],
         live_api_url=live_url,
+        legacy_admin_url=legacy_admin_url,
+        live_admin_url=live_admin_url,
         legacy_admin_password=values["LEGACY_ADMIN_PASSWORD"],
         live_admin_password=values["LIVE_ADMIN_PASSWORD"],
         max_duration_hours=max_duration,

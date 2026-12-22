@@ -11,7 +11,9 @@ BASE_ENV = {
     "LIVE_BOT_API_KEY": "live-secret-api-key",
     "LEGACY_ADMIN_PASSWORD": "legacy-secret-password",
     "LIVE_ADMIN_PASSWORD": "live-admin-secret-password",
-    "LIVE_API_URL": "https://m1nxvip.site/112244.php?bot_api=1",
+    "LIVE_API_URL": "https://api.example.test/bot?bot_api=1",
+    "LEGACY_ADMIN_URL": "https://legacy.example.test/panel",
+    "LIVE_ADMIN_URL": "https://live.example.test/panel",
     "BOT_MAX_DURATION_HOURS": "8760",
     "BOT_MAX_DEVICES": "100",
     "BOT_REQUEST_TIMEOUT": "20",
@@ -42,7 +44,15 @@ class ConfigTest(unittest.TestCase):
         )
         self.assertEqual(
             loaded.live_api_url,
-            "https://m1nxvip.site/112244.php?bot_api=1",
+            "https://api.example.test/bot?bot_api=1",
+        )
+        self.assertEqual(
+            loaded.legacy_admin_url,
+            "https://legacy.example.test/panel",
+        )
+        self.assertEqual(
+            loaded.live_admin_url,
+            "https://live.example.test/panel",
         )
         self.assertEqual(loaded.max_duration_hours, 8760.0)
         self.assertEqual(loaded.max_devices, 100)
@@ -75,13 +85,32 @@ class ConfigTest(unittest.TestCase):
 
     def test_requires_https_live_endpoint_with_bot_api_flag(self):
         for url in (
-            "http://m1nxvip.site/112244.php?bot_api=1",
-            "https://m1nxvip.site/other.php?bot_api=1",
-            "https://m1nxvip.site/112244.php",
-            "https://m1nxvip.site/112244.php?bot_api=0",
+            "http://api.example.test/bot?bot_api=1",
+            "https://api.example.test/bot",
+            "https://api.example.test/bot?bot_api=0",
+            "https://api.example.test/bot?bot_api=1&bot_api=2",
         ):
             values = dict(BASE_ENV)
             values["LIVE_API_URL"] = url
+            with self.assertRaises(config.ConfigError):
+                config.load_config(self.write_env(values))
+        values = dict(BASE_ENV)
+        values["LIVE_API_URL"] = "https://api.example.test/any/path?bot_api=1"
+        loaded = config.load_config(self.write_env(values))
+        self.assertEqual(
+            loaded.live_api_url,
+            "https://api.example.test/any/path?bot_api=1",
+        )
+
+    def test_requires_https_for_panel_endpoints_and_presence(self):
+        for key in ("LIVE_API_URL", "LEGACY_ADMIN_URL", "LIVE_ADMIN_URL"):
+            values = dict(BASE_ENV)
+            del values[key]
+            with self.assertRaises(config.ConfigError):
+                config.load_config(self.write_env(values))
+        for key in ("LEGACY_ADMIN_URL", "LIVE_ADMIN_URL"):
+            values = dict(BASE_ENV)
+            values[key] = "http://panel.example.test/panel"
             with self.assertRaises(config.ConfigError):
                 config.load_config(self.write_env(values))
 
