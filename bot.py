@@ -105,13 +105,13 @@ def process_available_updates(
         update_id = update.get("update_id")
         if isinstance(update_id, bool) or not isinstance(update_id, int):
             continue
-        reply = service.handle_update(update)
         callback_id = _callback_id_from_update(update)
         if callback_id is not None:
             try:
                 telegram.answer_callback_query(callback_id)
             except TelegramError:
                 LOGGER.warning("answer_callback_query failed update=%s", update_id)
+        reply = service.handle_update(update)
         if reply is not None:
             chat_id = _chat_id_from_update(update)
             if chat_id is not None:
@@ -133,6 +133,7 @@ def process_available_updates(
         if offset is None or next_offset > offset:
             store.set_meta("telegram_offset", str(next_offset))
             offset = next_offset
+        store.flush()
         count += 1
     if runtime_offset is not None:
         runtime_offset["offset"] = offset

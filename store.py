@@ -86,6 +86,9 @@ class Store:
     def _after_mutation(self) -> None:
         pass
 
+    def flush(self) -> None:
+        pass
+
     def mark_update_done(self, update_id: int) -> None:
         now = int(time.time())
         with self.conn:

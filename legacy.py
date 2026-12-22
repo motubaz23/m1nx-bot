@@ -51,6 +51,8 @@ class LegacyAdminClient:
         self._opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(self._jar)
         )
+        self._logged_in = False
+        self._page_html: str | None = None
 
     def _request(self, method: str, fields: dict | None = None) -> str:
         data = None
@@ -93,12 +95,27 @@ class LegacyAdminClient:
             raise LegacyError("Legacy admin session unavailable")
         return match.group(1)
 
-    def _login_and_page(self) -> tuple[str, str]:
-        self._request(
-            "POST",
-            {"form_type": "login", "password": self._password},
-        )
+    def _page(self, force: bool = False) -> str:
+        if self._page_html is not None and not force:
+            return self._page_html
+        if not self._logged_in:
+            self._request(
+                "POST",
+                {"form_type": "login", "password": self._password},
+            )
         html = self._request("GET")
+        if "csrf_token" not in html:
+            self._request(
+                "POST",
+                {"form_type": "login", "password": self._password},
+            )
+            html = self._request("GET")
+        self._logged_in = True
+        self._page_html = html
+        return html
+
+    def _login_and_page(self) -> tuple[str, str]:
+        html = self._page(force=True)
         return html, self._csrf(html)
 
     def create_key(
@@ -111,7 +128,7 @@ class LegacyAdminClient:
         if not isinstance(key_name, str) or not key_name.strip():
             raise LegacyError("Legacy key name is required")
         legacy_hours = max(1, int(math.ceil(float(duration_hours))))
-        _, csrf = self._login_and_page()
+        csrf = self._csrf(self._page())
         html = self._request(
             "POST",
             {
@@ -128,6 +145,7 @@ class LegacyAdminClient:
         )
         if key_name not in html:
             raise LegacyError("Legacy admin rejected key creation")
+        self._page_html = html if "<tr" in html else None
         return {
             "success": True,
             "key_name": key_name,
@@ -169,8 +187,12 @@ class LegacyAdminClient:
         return actions
 
     def _row_action(self, key_name: str, ops: tuple[str, ...]) -> str | None:
-        html, _ = self._login_and_page()
+        cached = self._page_html is not None
+        html = self._page()
         row = self._find_row(html, key_name)
+        if row is None and cached:
+            html = self._page(force=True)
+            row = self._find_row(html, key_name)
         if row is None:
             return None
         actions = self._row_actions(row)
@@ -179,7 +201,7 @@ class LegacyAdminClient:
             if found is None:
                 continue
             csrf, ident = found
-            self._request(
+            response = self._request(
                 "POST",
                 {
                     "form_type": "row_action",
@@ -189,6 +211,7 @@ class LegacyAdminClient:
                     "op": op,
                 },
             )
+            self._page_html = response if "<tr" in response else None
             return op
         return None
 

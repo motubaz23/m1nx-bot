@@ -277,11 +277,14 @@ class GitHubSyncingStoreTest(unittest.TestCase):
         client.blobs.clear()
 
         self.assertTrue(store.reserve_update(77, 5, "new"))
+        self.assertEqual(len(client.blobs), 0)
+        store.flush()
         self.assertEqual(len(client.blobs), 1)
         rows = self._snapshot_rows(client.blobs[0], "updates", ["status"])
         self.assertEqual(rows, [("pending",)])
 
         self.assertFalse(store.reserve_update(77, 5, "new"))
+        store.flush()
         self.assertEqual(len(client.blobs), 1)
 
     def test_mutations_sync_and_restore_preserves_state(self):
@@ -300,6 +303,7 @@ class GitHubSyncingStoreTest(unittest.TestCase):
         store.reserve_update(12, 5, "new")
         rows = store.recover_pending_updates()
         self.assertEqual(len(rows), 1)
+        store.flush()
         final_blob = client.blobs[-1]
         store.close()
 
@@ -354,6 +358,7 @@ class GitHubSyncingStoreTest(unittest.TestCase):
             self.db_path, self.enc_path, self.secret, client
         )
         store.record_issued_key("M1NX-REMOTE-1", 24.0, 1, "2026", 123)
+        store.flush()
         remote_blob = client.blobs[-1]
         store.close()
 

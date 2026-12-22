@@ -869,6 +869,7 @@ class BotService:
         self, update_id: int, sender_id: int, hours: float, devices: int
     ) -> str:
         candidate = generate_candidate_key()
+        self.store.flush()
         if self.legacy is not None:
             try:
                 self.legacy.create_key(candidate, hours, devices, note="Telegram bot")
@@ -1294,6 +1295,7 @@ class BotService:
         if not records:
             self.store.mark_update_done(update_id)
             return Reply("No active keys.", main_menu_markup())
+        self.store.flush()
         ok = 0
         failed: list[tuple[str, str]] = []
         timed_out = False
@@ -1325,6 +1327,7 @@ class BotService:
         if not records:
             self.store.mark_update_done(update_id)
             return Reply("No active keys.", main_menu_markup())
+        self.store.flush()
         ok = 0
         failed: list[tuple[str, str]] = []
         timed_out = False
@@ -1362,6 +1365,7 @@ class BotService:
         if not records:
             self.store.mark_update_done(update_id)
             return Reply("No active keys.", main_menu_markup())
+        self.store.flush()
         ok = 0
         failed: list[tuple[str, str]] = []
         timed_out = False
