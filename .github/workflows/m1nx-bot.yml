@@ -1,0 +1,71 @@
+name: M1NX owner bot
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: m1nx-owner-bot
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run owner bot
+        timeout-minutes: 350
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_IDS: ${{ secrets.TELEGRAM_ADMIN_IDS }}
+          LIVE_BOT_API_KEY: ${{ secrets.LIVE_BOT_API_KEY }}
+          STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_BRANCH: main
+        run: |
+          set -euo pipefail
+          umask 077
+          CONFIG_DIR="$RUNNER_TEMP/m1nx-config"
+          CONFIG_PATH="$CONFIG_DIR/config.env"
+          DATA_DIR="$RUNNER_TEMP/m1nx-data"
+          CHECK_DIR="$RUNNER_TEMP/m1nx-check"
+          mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$CHECK_DIR"
+          export CONFIG_PATH
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          required = [
+              "TELEGRAM_BOT_TOKEN",
+              "TELEGRAM_ADMIN_IDS",
+              "LIVE_BOT_API_KEY",
+          ]
+          lines = []
+          for key in required:
+              value = os.environ.get(key, "").strip()
+              if not value:
+                  raise SystemExit("Missing GitHub secret: " + key)
+              if "\n" in value or "\r" in value:
+                  raise SystemExit("Invalid newline in secret: " + key)
+              lines.append(key + "=" + value)
+          path = Path(os.environ["CONFIG_PATH"])
+          path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          os.chmod(path, 0o600)
+          PY
+          python3 m1nx-bot/bot.py --init-only --config "$CONFIG_PATH" --data-dir "$CHECK_DIR"
+          python3 m1nx-bot/bot.py --once --github-state --config "$CONFIG_PATH" --data-dir "$DATA_DIR"
+          python3 m1nx-bot/bot.py --github-state --config "$CONFIG_PATH" --data-dir "$DATA_DIR"
