@@ -20,6 +20,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+
 class LiveClient:
     def __init__(
         self,
@@ -52,7 +58,11 @@ class LiveClient:
         request = urllib.request.Request(
             self.base_url,
             data=data,
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            },
             method="POST",
         )
         try:

@@ -23,6 +23,8 @@ class MockServer:
                         "path": self.path,
                         "body": body,
                         "content_type": self.headers.get("Content-Type"),
+                        "user_agent": self.headers.get("User-Agent"),
+                        "accept": self.headers.get("Accept"),
                     }
                 )
                 result = outer.responder(self.path, body)
@@ -112,6 +114,18 @@ class LiveClientTest(unittest.TestCase):
                 "max_devices": 1,
             },
         )
+
+    def test_requests_use_browser_like_user_agent_and_accept_json(self):
+        with MockServer(lambda path, body: json_response({
+            "success": True,
+            "key_name": "M1NX-LIVE-1",
+        })) as mock:
+            client = self.make_client(mock)
+            client.create_key(self.KEY_NAME, 24.0, 1)
+        request = mock.requests[0]
+        self.assertIn("Mozilla/5.0", request["user_agent"])
+        self.assertNotIn("Python-urllib", request["user_agent"])
+        self.assertEqual(request["accept"], "application/json")
 
     def test_create_key_uses_different_live_returned_name(self):
         with MockServer(lambda path, body: json_response({
