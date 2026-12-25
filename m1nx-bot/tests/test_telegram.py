@@ -202,6 +202,72 @@ class TelegramClientTest(unittest.TestCase):
         )
         telegram.TelegramClient(self.TOKEN, api_base="https://api.telegram.org")
 
+    def test_edit_message_text_posts_expected_payload(self):
+        markup = {
+            "inline_keyboard": [[
+                {"text": "Home", "callback_data": "home"}
+            ]]
+        }
+        with MockServer(lambda path, body: json_response(
+            {"ok": True, "result": {"message_id": 77}}
+        )) as mock:
+            client = telegram.TelegramClient(
+                self.TOKEN,
+                api_base=mock.base_url,
+                allow_insecure_loopback=True,
+            )
+            result = client.edit_message_text(
+                10, 77, "new text", reply_markup=markup
+            )
+        self.assertEqual(result, {"message_id": 77})
+        request = mock.requests[0]
+        self.assertEqual(
+            request["path"], "/bot{}/editMessageText".format(self.TOKEN)
+        )
+        self.assertEqual(
+            request["body"],
+            {
+                "chat_id": 10,
+                "message_id": 77,
+                "text": "new text",
+                "disable_web_page_preview": True,
+                "reply_markup": markup,
+            },
+        )
+
+    def test_edit_message_not_modified_is_not_an_error(self):
+        with MockServer(lambda path, body: json_response(
+            {
+                "ok": False,
+                "description": "Bad Request: message is not modified",
+            }
+        )) as mock:
+            client = telegram.TelegramClient(
+                self.TOKEN,
+                api_base=mock.base_url,
+                allow_insecure_loopback=True,
+            )
+            result = client.edit_message_text(10, 77, "same")
+        self.assertTrue(result.get("not_modified"))
+        self.assertEqual(result.get("message_id"), 77)
+
+    def test_delete_message_posts_expected_payload(self):
+        with MockServer(lambda path, body: json_response(
+            {"ok": True, "result": True}
+        )) as mock:
+            client = telegram.TelegramClient(
+                self.TOKEN,
+                api_base=mock.base_url,
+                allow_insecure_loopback=True,
+            )
+            result = client.delete_message(10, 77)
+        self.assertTrue(result)
+        request = mock.requests[0]
+        self.assertEqual(
+            request["path"], "/bot{}/deleteMessage".format(self.TOKEN)
+        )
+        self.assertEqual(request["body"], {"chat_id": 10, "message_id": 77})
+
     def test_redirect_is_refused_without_contacting_target(self):
         with MockServer(lambda path, body: json_response(
             {"ok": True, "result": []}

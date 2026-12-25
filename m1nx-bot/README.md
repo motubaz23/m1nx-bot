@@ -12,18 +12,20 @@ Owners are listed in the config file and always keep access. Bot admins live in 
 
 ## What the bot can do
 
-The main menu has buttons for everything. No command typing is required.
+`/start` opens the main admin panel. Every panel button edits the same message in place, so the chat stays clean and navigation never piles up stale replies.
 
-- New key: pick a duration and a device count from preset buttons. The reply shows the key with a one-click Copy key button.
-- My keys: shows active keys only, soonest expiry first. Deleted and expired keys do not appear.
-- Per key: copy, extend, change max devices, reset devices, toggle on/off, delete. Delete asks for confirmation.
-- Manage all: extend, change devices, reset devices, toggle or delete every active key. Up to 25 active keys per bulk run. Reset all, toggle all and delete all ask for confirmation.
-- Clean up: deletes expired keys from both systems and removes deleted and expired rows from the bot database.
-- Admins: list admins, add one, or remove one.
+- Dashboard: role badge, active key count, keys expiring within 24 hours, owner and admin counts.
+- Create Key: pick a duration and a device count from preset buttons. The result shows the key with a one-click Copy key button.
+- Active Keys: paginated active keys only, soonest expiry first. Deleted and expired keys do not appear.
+- Key Details: status, duration, max devices, expiry, created time, issuer, plus copy, extend, change max devices, reset devices, toggle on/off, delete, and home buttons. Delete asks for confirmation.
+- Bulk Actions: extend, change devices, reset devices, toggle or delete every active key. Up to 25 active keys per bulk run. Reset all, toggle all and delete all ask for confirmation.
+- Cleanup: deletes expired keys from both systems and removes deleted and expired rows from the bot database.
+- Admin Manager: list owners and bot admins, add one, or remove one. Owners get add and remove controls; other admins get a read-only view.
+- Settings: shows the active limits, bulk limit, cleanup schedule and timeout rule.
+
+Text commands remain available: `/start`, `/admin`, `/help`, `/new <duration> [max_devices]`, `/keys [limit]`, `/delete <key>`, `/cleanup`, `/admins`, `/addadmin <user_id>`, `/removeadmin <user_id>`.
 
 Cleanup also runs on its own. At startup, and every 30 minutes after that, the bot removes local rows that expired or were deleted more than 24 hours ago. Auto cleanup makes no network calls.
-
-Text commands remain available: `/start`, `/help`, `/new <duration> [max_devices]`, `/keys [limit]`, `/delete <key>`, `/cleanup`, `/admins`, `/addadmin <user_id>`, `/removeadmin <user_id>`.
 
 Duration accepts hours (`24`, `24h`) or days (`7d`). Max devices defaults to `1`. The bot refuses `0`, negative values, and values above `BOT_MAX_DEVICES`.
 

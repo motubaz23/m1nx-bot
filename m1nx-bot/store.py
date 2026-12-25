@@ -235,7 +235,7 @@ class Store:
             self._after_mutation()
 
     def list_active_keys(
-        self, limit: int = 10, now: int | None = None
+        self, limit: int = 10, now: int | None = None, offset: int = 0
     ) -> list[dict]:
         moment = int(time.time()) if now is None else int(now)
         rows = self.conn.execute(
@@ -246,10 +246,26 @@ class Store:
             "created_at + CAST(duration_hours * 3600 AS INTEGER) > ?)) "
             "ORDER BY (CASE WHEN expires_at = 0 "
             "THEN created_at + CAST(duration_hours * 3600 AS INTEGER) "
-            "ELSE expires_at END) ASC, id ASC LIMIT ?",
-            (moment, moment, int(limit)),
+            "ELSE expires_at END) ASC, id ASC LIMIT ? OFFSET ?",
+            (moment, moment, int(limit), max(0, int(offset))),
         ).fetchall()
         return [self._issued_row(row) for row in rows]
+
+    def count_expiring_within(
+        self, seconds: int, now: int | None = None
+    ) -> int:
+        moment = int(time.time()) if now is None else int(now)
+        cutoff = moment + max(0, int(seconds))
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS total FROM issued_keys "
+            "WHERE deleted_at IS NULL AND ("
+            "expires_at > 0 AND expires_at > ? AND expires_at <= ? OR "
+            "expires_at = 0 AND "
+            "created_at + CAST(duration_hours * 3600 AS INTEGER) > ? AND "
+            "created_at + CAST(duration_hours * 3600 AS INTEGER) <= ?)",
+            (moment, cutoff, moment, cutoff),
+        ).fetchone()
+        return int(row["total"])
 
     def list_inactive_keys(self, now: int | None = None) -> list[dict]:
         moment = int(time.time()) if now is None else int(now)

@@ -720,6 +720,121 @@ class BotServiceTest(unittest.TestCase):
         self.assertIsNone(self.store.get_issued_key("M1NX-OLD"))
         self.assertIsNotNone(self.store.get_issued_key("M1NX-RECENT"))
 
+    def test_home_panel_shows_owner_stats_and_all_buttons(self):
+        self.service.handle_update(make_update(1, "/new 24"))
+        reply = self.service.handle_update(make_update(2, "/start"))
+        self.assertIn("Admin Control Panel", reply)
+        self.assertIn("Role: Owner", reply)
+        self.assertIn("Active keys: 1", reply)
+        callbacks = [
+            button.get("callback_data")
+            for row in reply.reply_markup["inline_keyboard"]
+            for button in row
+            if "callback_data" in button
+        ]
+        for expected in (
+            "new",
+            "keys",
+            "all",
+            "clean",
+            "admins",
+            "settings",
+            "home",
+            "help",
+        ):
+            self.assertIn(expected, callbacks)
+
+    def test_every_main_menu_button_returns_a_keyboard(self):
+        for index, data in enumerate(
+            ("home", "new", "keys", "all", "admins", "settings", "help", "clean")
+        ):
+            with self.subTest(data=data):
+                reply = self.service.handle_update(make_callback(index + 1, data))
+                self.assertIsNotNone(reply)
+                self.assertIsNotNone(getattr(reply, "reply_markup", None))
+
+    def test_callback_error_keeps_navigation_keyboard(self):
+        reply = self.service.handle_update(
+            make_callback(1, "del:M1NX-NOT-ISSUED")
+        )
+        self.assertIn("not issued", reply.lower())
+        self.assertIsNotNone(reply.reply_markup)
+
+    def test_settings_panel_shows_limits_and_navigation(self):
+        reply = self.service.handle_update(make_callback(1, "settings"))
+        self.assertIn("Settings", reply)
+        self.assertIn("Max key duration: 8760", reply)
+        self.assertIn("Max devices: 100", reply)
+        self.assertIn("Bulk limit: 25", reply)
+        callbacks = [
+            button.get("callback_data")
+            for row in reply.reply_markup["inline_keyboard"]
+            for button in row
+        ]
+        self.assertIn("home", callbacks)
+        self.assertIn("help", callbacks)
+
+    def test_admin_panel_is_read_only_for_non_owner_admin(self):
+        self.store.add_admin(888, 123)
+        home = self.service.handle_update(make_update(1, "/start", sender=888))
+        self.assertIn("Admin Control Panel", home)
+        self.assertIn("Role: Admin", home)
+        admins = self.service.handle_update(
+            make_update(2, "/admins", sender=888)
+        )
+        self.assertIn("Only owners can add or remove admins.", admins)
+        callbacks = [
+            button.get("callback_data")
+            for row in admins.reply_markup["inline_keyboard"]
+            for button in row
+            if "callback_data" in button
+        ]
+        self.assertNotIn("admadd", callbacks)
+        self.assertFalse(any(cb.startswith("admrm") for cb in callbacks))
+
+    def test_keys_pagination_callbacks(self):
+        now = int(time.time())
+        for index in range(7):
+            self.store.record_issued_key(
+                "M1NX-PAGE-{:04d}".format(index),
+                24,
+                1,
+                "",
+                123,
+                expires_at=now + 3600 + index,
+            )
+        page0 = self.service.handle_update(make_callback(1, "keys"))
+        self.assertIn("Page 1/2", page0)
+        callbacks0 = [
+            button.get("callback_data")
+            for row in page0.reply_markup["inline_keyboard"]
+            for button in row
+            if "callback_data" in button
+        ]
+        self.assertIn("keysp:1", callbacks0)
+        self.assertNotIn("M1NX-PAGE-0006", page0)
+        page1 = self.service.handle_update(make_callback(2, "keysp:1"))
+        self.assertIn("Page 2/2", page1)
+        self.assertIn("M1NX-PAGE-0006", page1)
+        callbacks1 = [
+            button.get("callback_data")
+            for row in page1.reply_markup["inline_keyboard"]
+            for button in row
+            if "callback_data" in button
+        ]
+        self.assertIn("keysp:0", callbacks1)
+
+    def test_key_detail_shows_status_and_metadata(self):
+        self.service.handle_update(make_update(1, "/new 24 3"))
+        reply = self.service.handle_update(
+            make_callback(2, "key:M1NX-LIVE-1")
+        )
+        self.assertIn("Key Details", reply)
+        self.assertIn("M1NX-LIVE-1", reply)
+        self.assertIn("Status: Active", reply)
+        self.assertIn("Max devices: 3", reply)
+        self.assertIn("Issued by: 123", reply)
+
 
 if __name__ == "__main__":
     unittest.main()

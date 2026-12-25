@@ -77,6 +77,19 @@ def _callback_id_from_update(update: dict):
     return None
 
 
+def _message_id_from_update(update: dict):
+    callback = update.get("callback_query")
+    if not isinstance(callback, dict):
+        return None
+    callback_message = callback.get("message")
+    if not isinstance(callback_message, dict):
+        return None
+    message_id = callback_message.get("message_id")
+    if not isinstance(message_id, bool) and isinstance(message_id, int):
+        return message_id
+    return None
+
+
 def _send_recovery_notices(service: BotService, telegram) -> None:
     for chat_id, text in service.recover_pending():
         try:
@@ -127,20 +140,42 @@ def process_available_updates(
         if reply is not None:
             chat_id = _chat_id_from_update(update)
             if chat_id is not None:
-                try:
-                    reply_markup = getattr(reply, "reply_markup", None)
-                    if reply_markup is not None:
-                        telegram.send_message(
-                            chat_id, reply, reply_markup=reply_markup
+                reply_markup = getattr(reply, "reply_markup", None)
+                message_id = _message_id_from_update(update)
+                edited = False
+                edit_fn = getattr(telegram, "edit_message_text", None)
+                if message_id is not None and callable(edit_fn):
+                    try:
+                        if reply_markup is not None:
+                            edit_fn(
+                                chat_id,
+                                message_id,
+                                str(reply),
+                                reply_markup=reply_markup,
+                            )
+                        else:
+                            edit_fn(chat_id, message_id, str(reply))
+                        edited = True
+                    except TelegramError:
+                        LOGGER.warning(
+                            "edit_message failed update=%s chat=%s",
+                            update_id,
+                            chat_id,
                         )
-                    else:
-                        telegram.send_message(chat_id, reply)
-                except TelegramError:
-                    LOGGER.warning(
-                        "send_message failed update=%s chat=%s",
-                        update_id,
-                        chat_id,
-                    )
+                if not edited:
+                    try:
+                        if reply_markup is not None:
+                            telegram.send_message(
+                                chat_id, str(reply), reply_markup=reply_markup
+                            )
+                        else:
+                            telegram.send_message(chat_id, str(reply))
+                    except TelegramError:
+                        LOGGER.warning(
+                            "send_message failed update=%s chat=%s",
+                            update_id,
+                            chat_id,
+                        )
         next_offset = update_id + 1
         if offset is None or next_offset > offset:
             store.set_meta("telegram_offset", str(next_offset))

@@ -8,7 +8,9 @@ from pooled_http import PooledHTTPClient
 
 
 class TelegramError(Exception):
-    pass
+    def __init__(self, message: str = "Telegram API request failed", description=None):
+        super().__init__(message)
+        self.description = description if isinstance(description, str) else None
 
 
 class TelegramClient:
@@ -61,7 +63,11 @@ class TelegramClient:
         if not isinstance(parsed, dict):
             raise TelegramError("Telegram API request failed")
         if parsed.get("ok") is not True:
-            raise TelegramError("Telegram API rejected request")
+            description = parsed.get("description")
+            raise TelegramError(
+                "Telegram API rejected request",
+                description=description if isinstance(description, str) else None,
+            )
         return parsed
 
     def get_updates(
@@ -98,3 +104,36 @@ class TelegramClient:
         data = self._post("sendMessage", payload, self.request_timeout)
         result = data.get("result")
         return result if isinstance(result, dict) else {}
+
+    def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        reply_markup: dict | None = None,
+    ) -> dict:
+        payload = {
+            "chat_id": int(chat_id),
+            "message_id": int(message_id),
+            "text": str(text),
+            "disable_web_page_preview": True,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        try:
+            data = self._post("editMessageText", payload, self.request_timeout)
+        except TelegramError as exc:
+            description = (exc.description or "").lower()
+            if "message is not modified" in description:
+                return {"message_id": int(message_id), "not_modified": True}
+            raise
+        result = data.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def delete_message(self, chat_id: int, message_id: int) -> bool:
+        payload = {
+            "chat_id": int(chat_id),
+            "message_id": int(message_id),
+        }
+        self._post("deleteMessage", payload, self.request_timeout)
+        return True

@@ -41,6 +41,8 @@ class FakeTelegram:
         self.offset_calls = []
         self.fail_chat_ids = set()
         self.answered_callbacks = []
+        self.edited = []
+        self.fail_edit = False
 
     def get_updates(self, offset=None, poll_timeout=25):
         self.offset_calls.append((offset, poll_timeout))
@@ -56,6 +58,14 @@ class FakeTelegram:
         self.sent.append((chat_id, text))
         self.reply_markups.append(reply_markup)
         return {"message_id": len(self.sent)}
+
+    def edit_message_text(
+        self, chat_id, message_id, text, reply_markup=None
+    ):
+        if self.fail_edit:
+            raise telegram.TelegramError("edit failed")
+        self.edited.append((chat_id, message_id, text, reply_markup))
+        return {"message_id": message_id}
 
 
 class FakeLive:
@@ -198,6 +208,84 @@ class BotLoopTest(unittest.TestCase):
         self.assertEqual(self.telegram.sent[0][0], 5)
         self.assertIn("Choose duration", self.telegram.sent[0][1])
         self.assertEqual(self.store.get_meta("telegram_offset"), "21")
+
+    def test_callback_update_edits_same_message_in_place(self):
+        self.telegram.updates = [
+            {
+                "update_id": 21,
+                "callback_query": {
+                    "id": "cb-21",
+                    "data": "new",
+                    "from": {"id": 123},
+                    "message": {"chat": {"id": 5}, "message_id": 77},
+                },
+            }
+        ]
+        count = bot.process_available_updates(
+            self.service, self.telegram, self.store
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(self.telegram.answered_callbacks, [("cb-21", None)])
+        self.assertEqual(self.telegram.sent, [])
+        self.assertEqual(len(self.telegram.edited), 1)
+        chat_id, message_id, text, markup = self.telegram.edited[0]
+        self.assertEqual(chat_id, 5)
+        self.assertEqual(message_id, 77)
+        self.assertIn("Choose duration", text)
+        self.assertIn("New Key", text)
+        self.assertIsNotNone(markup)
+        self.assertEqual(self.telegram.reply_markups, [])
+        self.assertEqual(self.store.get_meta("telegram_offset"), "22")
+
+    def test_callback_edit_failure_falls_back_to_send(self):
+        self.telegram.fail_edit = True
+        self.telegram.updates = [
+            {
+                "update_id": 22,
+                "callback_query": {
+                    "id": "cb-22",
+                    "data": "new",
+                    "from": {"id": 123},
+                    "message": {"chat": {"id": 5}, "message_id": 78},
+                },
+            }
+        ]
+        bot.process_available_updates(self.service, self.telegram, self.store)
+        self.assertEqual(self.telegram.edited, [])
+        self.assertEqual(len(self.telegram.sent), 1)
+        self.assertIn("Choose duration", self.telegram.sent[0][1])
+
+    def test_start_opens_admin_panel_with_live_counts(self):
+        self.telegram.updates = [
+            make_update(30, "/new 24"),
+            make_update(31, "/start"),
+            make_update(32, "/admin"),
+        ]
+        bot.process_available_updates(self.service, self.telegram, self.store)
+        self.assertEqual(len(self.telegram.sent), 3)
+        panel = self.telegram.sent[1][1]
+        self.assertIn("Admin Control Panel", panel)
+        self.assertIn("Role: Owner", panel)
+        self.assertIn("Active keys: 1", panel)
+        markup = self.telegram.reply_markups[1]
+        callbacks = [
+            button.get("callback_data")
+            for row in markup["inline_keyboard"]
+            for button in row
+            if "callback_data" in button
+        ]
+        for expected in (
+            "new",
+            "keys",
+            "all",
+            "clean",
+            "admins",
+            "settings",
+            "home",
+            "help",
+        ):
+            self.assertIn(expected, callbacks)
+        self.assertIn("Admin Control Panel", self.telegram.sent[2][1])
 
     def test_duplicate_update_is_not_sent_or_created_twice(self):
         update = make_update(10, "/new 24")

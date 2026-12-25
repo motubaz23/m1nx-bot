@@ -41,19 +41,39 @@ class Reply(str):
 def main_menu_markup(owner: bool = False) -> dict:
     rows = [
         [
-            {"text": "New key", "callback_data": "new"},
-            {"text": "My keys", "callback_data": "keys"},
+            {"text": "Create Key", "callback_data": "new"},
+            {"text": "Active Keys", "callback_data": "keys"},
         ],
         [
-            {"text": "Manage all", "callback_data": "all"},
-            {"text": "Clean up", "callback_data": "clean"},
+            {"text": "Bulk Actions", "callback_data": "all"},
+            {"text": "Cleanup", "callback_data": "clean"},
         ],
         [
-            {"text": "Admins", "callback_data": "admins"},
+            {"text": "Admin Manager", "callback_data": "admins"},
+            {"text": "Settings", "callback_data": "settings"},
+        ],
+        [
+            {"text": "Refresh", "callback_data": "home"},
             {"text": "Help", "callback_data": "help"},
         ],
     ]
     return {"inline_keyboard": rows}
+
+
+def _short_key(key_name: str) -> str:
+    text = str(key_name)
+    return text[-8:] if len(text) > 8 else text
+
+
+def settings_markup() -> dict:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Home", "callback_data": "home"},
+                {"text": "Help", "callback_data": "help"},
+            ]
+        ]
+    }
 
 
 def copy_key_markup(key_name: str) -> dict:
@@ -77,7 +97,10 @@ def key_action_markup(key_name: str) -> dict:
                 {"text": "Delete", "callback_data": "del:" + key},
                 {"text": "New key", "callback_data": "new"},
             ],
-            [{"text": "My keys", "callback_data": "keys"}],
+            [
+                {"text": "My keys", "callback_data": "keys"},
+                {"text": "Home", "callback_data": "home"},
+            ],
         ]
     }
 
@@ -93,7 +116,7 @@ def duration_markup(max_hours: float) -> dict:
             {"text": "1h", "callback_data": "newd:1"}
         ]
     rows = [buttons[i:i + 4] for i in range(0, len(buttons), 4)]
-    rows.append([{"text": "Cancel", "callback_data": "help"}])
+    rows.append([{"text": "Cancel", "callback_data": "home"}])
     return {"inline_keyboard": rows}
 
 
@@ -161,27 +184,45 @@ def delete_confirm_markup(key_name: str) -> dict:
     }
 
 
-def keys_markup(items: list[dict]) -> dict:
+def keys_markup(items: list[dict], page: int = 0, total_pages: int = 1) -> dict:
     rows = []
     for item in items:
         if item["deleted_at"] is not None:
             continue
         key = item["key_name"]
+        short = _short_key(key)
         rows.append(
             [
-                {"text": "Copy " + key, "copy_text": {"text": key}},
-                {"text": "Manage", "callback_data": "key:" + key},
+                {"text": "Copy " + short, "copy_text": {"text": key}},
+                {"text": "Manage " + short, "callback_data": "key:" + key},
             ]
         )
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(
+                {"text": "Prev", "callback_data": "keysp:{}".format(page - 1)}
+            )
+        nav.append(
+            {
+                "text": "Page {}/{}".format(page + 1, total_pages),
+                "callback_data": "keysp:{}".format(page),
+            }
+        )
+        if page < total_pages - 1:
+            nav.append(
+                {"text": "Next", "callback_data": "keysp:{}".format(page + 1)}
+            )
+        rows.append(nav)
     rows.append(
         [
-            {"text": "Manage all", "callback_data": "all"},
-            {"text": "Clean up", "callback_data": "clean"},
+            {"text": "Bulk Actions", "callback_data": "all"},
+            {"text": "New key", "callback_data": "new"},
         ]
     )
     rows.append(
         [
-            {"text": "New key", "callback_data": "new"},
+            {"text": "Home", "callback_data": "home"},
             {"text": "Help", "callback_data": "help"},
         ]
     )
@@ -200,7 +241,10 @@ def bulk_markup() -> dict:
                 {"text": "Toggle all", "callback_data": "alltog"},
             ],
             [{"text": "Delete all", "callback_data": "alldel"}],
-            [{"text": "Back to keys", "callback_data": "keys"}],
+            [
+                {"text": "Active keys", "callback_data": "keys"},
+                {"text": "Home", "callback_data": "home"},
+            ],
         ]
     }
 
@@ -247,7 +291,7 @@ def cleanup_confirm_markup() -> dict:
         "inline_keyboard": [
             [
                 {"text": "Yes, clean up", "callback_data": "cleanok"},
-                {"text": "Cancel", "callback_data": "keys"},
+                {"text": "Cancel", "callback_data": "home"},
             ]
         ]
     }
@@ -269,7 +313,12 @@ def admins_markup(admins: list[dict], owner_ids, owner: bool) -> dict:
             rows.append([{"text": label, "callback_data": "admins"}])
     if owner:
         rows.append([{"text": "Add admin", "callback_data": "admadd"}])
-    rows.append([{"text": "Back", "callback_data": "help"}])
+    rows.append(
+        [
+            {"text": "Home", "callback_data": "home"},
+            {"text": "Refresh", "callback_data": "admins"},
+        ]
+    )
     return {"inline_keyboard": rows}
 
 
@@ -358,7 +407,7 @@ def _format_expiry(epoch: int) -> str:
 
 def help_text(config: Config) -> str:
     return (
-        "M1NX owner bot\n"
+        "M1NX Control Panel - Help\n\n"
         "Tap the buttons to create and manage keys without typing.\n"
         "Commands also work:\n"
         "/new <duration> [max_devices] - create a key\n"
@@ -370,7 +419,7 @@ def help_text(config: Config) -> str:
         "/admins - list bot admins\n"
         "/addadmin <user_id> - allow another user (owner only)\n"
         "/removeadmin <user_id> - remove a bot admin (owner only)\n"
-        "/help - show this help\n"
+        "/help - show this help\n\n"
         "Max duration: {max_duration} hours\n"
         "Max devices: {max_devices}\n"
     ).format(
@@ -537,18 +586,41 @@ class BotService:
             reserved = self.store.reserve_update(update_id, chat_id, "button")
             if not reserved:
                 return None
-            return self._handle_callback(
+            reply = self._handle_callback(
                 update_id, chat_id, sender_id, callback_data
             )
+            if reply is None:
+                return None
+            if getattr(reply, "reply_markup", None) is not None:
+                return reply
+            return Reply(str(reply), self._menu(sender_id))
 
         text = extracted["text"]
         menu = text.strip().lower()
-        if menu in ("new key", "my keys", "help"):
+        if menu in (
+            "new key",
+            "my keys",
+            "help",
+            "home",
+            "menu",
+            "admin panel",
+            "control panel",
+            "dashboard",
+        ):
             reserved = self.store.reserve_update(update_id, chat_id, "button")
             if not reserved:
                 return None
-            mapped = {"new key": "new", "my keys": "keys", "help": "help"}[menu]
-            return self._handle_callback(update_id, chat_id, sender_id, mapped)
+            mapped = {
+                "new key": "new",
+                "my keys": "keys",
+                "help": "help",
+            }.get(menu, "home")
+            reply = self._handle_callback(
+                update_id, chat_id, sender_id, mapped
+            )
+            if reply is not None and getattr(reply, "reply_markup", None) is None:
+                return Reply(str(reply), self._menu(sender_id))
+            return reply
 
         parsed = parse_command(text)
         if parsed is None:
@@ -558,11 +630,19 @@ class BotService:
         if not reserved:
             return None
 
-        if command in ("start", "help"):
+        if command in ("start", "admin", "panel", "home", "menu"):
+            self.store.mark_update_done(update_id)
+            return self._home_reply(sender_id)
+
+        if command == "help":
             self.store.mark_update_done(update_id)
             return Reply(
                 help_text(self.config), main_menu_markup(self._is_owner(sender_id))
             )
+
+        if command == "settings":
+            self.store.mark_update_done(update_id)
+            return self._settings_reply(sender_id)
 
         if command == "new":
             return self._handle_new(update_id, sender_id, args)
@@ -598,10 +678,18 @@ class BotService:
         parts = str(data).split(":")
         action = parts[0]
         try:
+            if action == "home":
+                self.store.mark_update_done(update_id)
+                return self._home_reply(sender_id)
+
+            if action == "settings":
+                self.store.mark_update_done(update_id)
+                return self._settings_reply(sender_id)
+
             if action == "new":
                 self.store.mark_update_done(update_id)
                 return Reply(
-                    "Choose duration:",
+                    "M1NX BOT\nNew Key — Step 1 of 2\n\nChoose duration:",
                     duration_markup(self.config.max_duration_hours),
                 )
 
@@ -611,9 +699,8 @@ class BotService:
                 )
                 self.store.mark_update_done(update_id)
                 return Reply(
-                    "Choose max devices for {}:".format(
-                        _format_duration(hours)
-                    ),
+                    "M1NX BOT\nNew Key — Step 2 of 2\n\n"
+                    "Choose max devices for {}:".format(_format_duration(hours)),
                     devices_markup(hours, self.config.max_devices),
                 )
 
@@ -626,7 +713,14 @@ class BotService:
 
             if action == "keys":
                 self.store.mark_update_done(update_id)
-                return self._keys_reply(10)
+                return self._keys_page(0)
+
+            if action == "keysp" and len(parts) == 2:
+                page = int(parts[1])
+                if page < 0:
+                    raise ValueError("bad page")
+                self.store.mark_update_done(update_id)
+                return self._keys_page(page)
 
             if action == "help":
                 self.store.mark_update_done(update_id)
@@ -836,12 +930,56 @@ class BotService:
     def _menu(self, sender_id: int) -> dict:
         return main_menu_markup(self._is_owner(sender_id))
 
+    def _home_reply(self, sender_id: int) -> str:
+        owner = self._is_owner(sender_id)
+        role = "Owner" if owner else "Admin"
+        active = self.store.count_active_keys()
+        expiring = self.store.count_expiring_within(86400)
+        admins = len(self.store.list_admins())
+        owners = len(self.config.telegram_admin_ids)
+        body = (
+            "M1NX BOT\n"
+            "Admin Control Panel\n\n"
+            "Role: {role}\n"
+            "Active keys: {active}\n"
+            "Expiring in 24h: {expiring}\n"
+            "Owners: {owners} | Bot admins: {admins}\n\n"
+            "Choose an action below."
+        ).format(
+            role=role,
+            active=active,
+            expiring=expiring,
+            owners=owners,
+            admins=admins,
+        )
+        return Reply(body, self._menu(sender_id))
+
+    def _settings_reply(self, sender_id: int) -> str:
+        role = "Owner" if self._is_owner(sender_id) else "Admin"
+        body = (
+            "M1NX BOT\n"
+            "Settings\n\n"
+            "Role: {role}\n"
+            "Max key duration: {max_duration} hours\n"
+            "Max devices: {max_devices}\n"
+            "Bulk limit: {bulk} keys\n"
+            "Auto cleanup: startup + every 30m (24h grace)\n"
+            "Timeout rule: unknown result is reported, never retried\n\n"
+            "Commands: /new /keys /delete /cleanup /admins"
+        ).format(
+            role=role,
+            max_duration=_format_number(self.config.max_duration_hours),
+            max_devices=self.config.max_devices,
+            bulk=BULK_LIMIT,
+        )
+        return Reply(body, settings_markup())
+
     def _bulk_confirm(self, action: str, prompt: str, sender_id: int) -> str:
         total = self.store.count_active_keys()
         if not total:
             return Reply("No active keys.", self._menu(sender_id))
         return Reply(
-            "{} ({} active key{})".format(
+            "M1NX BOT\nConfirm Bulk Action\n\n{} ({} active key{})".format(
                 prompt, total, "" if total == 1 else "s"
             ),
             bulk_confirm_markup(action, "Yes, continue"),
@@ -965,6 +1103,9 @@ class BotService:
         self.store.mark_update_done(update_id)
         LOGGER.info("update=%s action=new outcome=created", update_id)
         lines = [
+            "M1NX BOT",
+            "Key Created",
+            "",
             "Key created on live. Works in existing apps.",
             "Key: {}".format(key_name),
             "Duration: {} hours".format(_format_number(hours)),
@@ -991,17 +1132,47 @@ class BotService:
         items = self.store.list_active_keys(limit)
         if not items:
             return Reply("No active keys.", main_menu_markup())
-        lines = ["Active keys:"]
-        for item in items:
-            line = "{} | {}h | devices {}".format(
-                item["key_name"],
+        lines = ["M1NX BOT", "Active Keys ({})".format(len(items)), ""]
+        for index, item in enumerate(items, start=1):
+            lines.append(
+                "{}. {}".format(index, item["key_name"])
+            )
+            detail = "{}h | devices {} | expires {}".format(
                 _format_number(item["duration_hours"]),
                 item["max_devices"],
+                item["expires_formatted"] or _format_expiry(self._expiry_epoch(item)),
             )
-            if item["expires_formatted"]:
-                line += " | expires {}".format(item["expires_formatted"])
-            lines.append(line)
+            lines.append("   " + detail)
+        lines.extend(["", "Select a key to manage."])
         return Reply("\n".join(lines), keys_markup(items))
+
+    def _keys_page(self, page: int, page_size: int = 5) -> str:
+        total = self.store.count_active_keys()
+        if not total:
+            return Reply("No active keys.", main_menu_markup())
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        page = max(0, min(int(page), total_pages - 1))
+        items = self.store.list_active_keys(
+            limit=page_size, offset=page * page_size
+        )
+        if not items:
+            return Reply("No active keys.", main_menu_markup())
+        lines = [
+            "M1NX BOT",
+            "Active Keys ({})".format(total),
+            "Page {}/{}".format(page + 1, total_pages),
+            "",
+        ]
+        for index, item in enumerate(items, start=page * page_size + 1):
+            lines.append("{}. {}".format(index, item["key_name"]))
+            detail = "{}h | devices {} | expires {}".format(
+                _format_number(item["duration_hours"]),
+                item["max_devices"],
+                item["expires_formatted"] or _format_expiry(self._expiry_epoch(item)),
+            )
+            lines.append("   " + detail)
+        lines.extend(["", "Select a key to manage."])
+        return Reply("\n".join(lines), keys_markup(items, page, total_pages))
 
     def _key_menu_reply(self, key_name: str) -> str:
         record = self.store.get_issued_key(key_name)
@@ -1009,13 +1180,24 @@ class BotService:
             return Reply("Key was not issued by this bot.", main_menu_markup())
         if record["deleted_at"] is not None:
             return Reply("Key already deleted.", main_menu_markup())
+        now = int(time.time())
+        expiry = self._expiry_epoch(record)
+        status = "Active" if expiry > now else "Expired"
         lines = [
+            "M1NX BOT",
+            "Key Details",
+            "",
             "Key: {}".format(record["key_name"]),
+            "Status: {}".format(status),
             "Duration: {} hours".format(_format_number(record["duration_hours"])),
             "Max devices: {}".format(record["max_devices"]),
         ]
         if record["expires_formatted"]:
             lines.append("Expires: {}".format(record["expires_formatted"]))
+        else:
+            lines.append("Expires: {}".format(_format_expiry(expiry)))
+        lines.append("Created: {}".format(_format_expiry(record["created_at"])))
+        lines.append("Issued by: {}".format(record["issued_by"]))
         return Reply("\n".join(lines), key_action_markup(record["key_name"]))
 
     def _expiry_epoch(self, record: dict) -> int:
@@ -1359,6 +1541,7 @@ class BotService:
         if not total:
             return Reply("No active keys.", main_menu_markup())
         return Reply(
+            "M1NX BOT\nBulk Actions\n\n"
             "Active keys: {}\nChoose a bulk action:".format(total),
             bulk_markup(),
         )
@@ -1498,6 +1681,7 @@ class BotService:
         if not inactive:
             return Reply("Nothing to clean up.", main_menu_markup())
         return Reply(
+            "M1NX BOT\nCleanup\n\n"
             "Clean up {} key(s)?\nDeleted: {}\nExpired: {}\n"
             "Expired keys are removed from both systems first.".format(
                 len(inactive), deleted, expired
@@ -1543,7 +1727,12 @@ class BotService:
     def _admins_reply(self, sender_id: int) -> str:
         owners = sorted(self.config.telegram_admin_ids)
         admins = self.store.list_admins()
-        lines = ["Owners (config):"]
+        lines = [
+            "M1NX BOT",
+            "Admin Manager",
+            "",
+            "Owners (config):",
+        ]
         for owner_id in owners:
             lines.append("- {}".format(owner_id))
         if admins:
@@ -1552,7 +1741,10 @@ class BotService:
                 lines.append("- {}".format(admin["user_id"]))
         else:
             lines.append("Bot admins: none")
-        prompt = "Tap a button to manage admins."
+        if self._is_owner(sender_id):
+            prompt = "Owner controls: tap a button to manage admins."
+        else:
+            prompt = "Only owners can add or remove admins."
         return Reply(
             "\n".join(lines) + "\n" + prompt,
             admins_markup(admins, self.config.telegram_admin_ids, self._is_owner(sender_id)),

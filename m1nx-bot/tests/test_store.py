@@ -74,6 +74,28 @@ class StoreTest(unittest.TestCase):
     def test_database_file_is_private(self):
         self.assertEqual(stat.S_IMODE(os.stat(self.db_path).st_mode), 0o600)
 
+    def test_active_keys_pagination_and_expiring_count(self):
+        import time
+
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-SOON", 24, 1, "", 99, expires_at=now + 600
+        )
+        self.store.record_issued_key(
+            "M1NX-LATER", 24, 1, "", 99, expires_at=now + 7200
+        )
+        self.store.record_issued_key(
+            "M1NX-FAR", 24, 1, "", 99, expires_at=now + 3 * 86400
+        )
+        first = self.store.list_active_keys(limit=2, offset=0)
+        second = self.store.list_active_keys(limit=2, offset=2)
+        self.assertEqual(
+            [item["key_name"] for item in first], ["M1NX-SOON", "M1NX-LATER"]
+        )
+        self.assertEqual([item["key_name"] for item in second], ["M1NX-FAR"])
+        self.assertEqual(self.store.count_expiring_within(3600), 1)
+        self.assertEqual(self.store.count_expiring_within(86400), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
