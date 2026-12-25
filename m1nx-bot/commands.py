@@ -29,6 +29,8 @@ DURATION_PRESETS = (
 DEVICE_PRESETS = (1, 2, 3, 5, 10, 25, 50, 100)
 EXTEND_PRESETS = (1, 12, 24, 72, 168, 720)
 BULK_LIMIT = 25
+DEFAULT_KEY_PREFIX = "M1NX"
+MAX_KEY_PREFIX_LEN = 16
 
 
 class Reply(str):
@@ -150,6 +152,35 @@ def devices_markup(hours: float, max_devices: int) -> dict:
     rows = [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
     rows.append([{"text": "Back", "callback_data": "new"}])
     return {"inline_keyboard": rows}
+
+
+def key_name_markup(hours: float, devices: int) -> dict:
+    hours_text = _format_number(hours)
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "M1NX (default)",
+                    "callback_data": "newgo:{}:{}".format(hours_text, devices),
+                }
+            ],
+            [
+                {
+                    "text": "Custom name",
+                    "callback_data": "newpx:{}:{}".format(hours_text, devices),
+                }
+            ],
+            [{"text": "Back", "callback_data": "newd:{}".format(hours_text)}],
+        ]
+    }
+
+
+def custom_name_markup() -> dict:
+    return {
+        "inline_keyboard": [
+            [{"text": "Cancel", "callback_data": "home"}]
+        ]
+    }
 
 
 def extend_markup(key_name: str) -> dict:
@@ -413,6 +444,21 @@ def parse_max_devices(raw: str | None, max_devices: int) -> int:
     return value
 
 
+def normalize_key_prefix(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("Key name must be letters and numbers")
+    value = raw.strip().upper()
+    if not value:
+        raise ValueError("Key name cannot be empty")
+    if len(value) > MAX_KEY_PREFIX_LEN:
+        raise ValueError(
+            "Key name must be at most {} characters".format(MAX_KEY_PREFIX_LEN)
+        )
+    if not re.fullmatch(r"[A-Z0-9]+", value):
+        raise ValueError("Key name must use only letters A-Z and digits 0-9")
+    return value
+
+
 def parse_command(text: str) -> tuple[str, list[str]] | None:
     if not isinstance(text, str):
         return None
@@ -443,9 +489,12 @@ def help_text(config: Config) -> str:
         "M1NX Control Panel - Help\n\n"
         "Tap the buttons to create and manage keys without typing.\n"
         "Commands also work:\n"
-        "/new <duration> [max_devices] - create a key\n"
+        "/new <duration> [max_devices] [name] - create a key\n"
         "  duration: hours like 24, 24h, or days like 7d\n"
         "  max_devices: default 1, max {max_devices}\n"
+        "  name: custom key name 1-16 letters or digits (default M1NX)\n"
+        "  example: /new 24 1 VIP\n"
+        "/cancel - cancel a pending custom key name\n"
         "/keys [limit] - list active keys created by this bot (1-30)\n"
         "/delete <key> - delete a key created by this bot\n"
         "/cleanup - remove deleted and expired keys\n"
@@ -462,8 +511,10 @@ def help_text(config: Config) -> str:
     )
 
 
-def generate_candidate_key() -> str:
-    return "M1NX-{}-{}".format(
+def generate_candidate_key(prefix: str = DEFAULT_KEY_PREFIX) -> str:
+    normalized = normalize_key_prefix(prefix)
+    return "{}-{}-{}".format(
+        normalized,
         secrets.token_hex(4).upper(),
         secrets.token_hex(4).upper(),
     )
@@ -557,6 +608,7 @@ class BotService:
         self.live = live
         self.legacy = legacy
         self.live_admin = live_admin
+        self._pending_prefixes: dict[tuple[int, int], dict] = {}
 
     def recover_pending(self) -> list[tuple[int, str]]:
         rows = self.store.recover_pending_updates()
@@ -630,6 +682,16 @@ class BotService:
             return Reply(str(reply), self._menu(sender_id))
 
         text = extracted["text"]
+        parsed = parse_command(text)
+        pending_key = (int(chat_id), int(sender_id))
+        if parsed is None and pending_key in self._pending_prefixes:
+            reserved = self.store.reserve_update(update_id, chat_id, "new")
+            if not reserved:
+                return None
+            return self._handle_pending_prefix(
+                update_id, pending_key, sender_id, text
+            )
+
         menu = text.strip().lower()
         if menu in (
             "new key",
@@ -656,13 +718,20 @@ class BotService:
                 return Reply(str(reply), self._menu(sender_id))
             return reply
 
-        parsed = parse_command(text)
         if parsed is None:
             return None
         command, args = parsed
         reserved = self.store.reserve_update(update_id, chat_id, command)
         if not reserved:
             return None
+        if command == "cancel":
+            self.store.mark_update_done(update_id)
+            had_pending = self._pending_prefixes.pop(pending_key, None) is not None
+            return Reply(
+                "Key creation cancelled." if had_pending else "Nothing to cancel.",
+                self._menu(sender_id),
+            )
+        self._pending_prefixes.pop(pending_key, None)
 
         if command in ("start", "admin", "panel", "home", "menu"):
             self.store.mark_update_done(update_id)
@@ -717,6 +786,9 @@ class BotService:
     ) -> str:
         parts = str(data).split(":")
         action = parts[0]
+        pending_key = (int(chat_id), int(sender_id))
+        if action != "newpx":
+            self._pending_prefixes.pop(pending_key, None)
         try:
             if action == "home":
                 self.store.mark_update_done(update_id)
@@ -729,7 +801,7 @@ class BotService:
             if action == "new":
                 self.store.mark_update_done(update_id)
                 return Reply(
-                    "M1NX BOT\nNew Key — Step 1 of 2\n\nChoose duration:",
+                    "M1NX BOT\nNew Key — Step 1 of 3\n\nChoose duration:",
                     duration_markup(self.config.max_duration_hours),
                 )
 
@@ -739,7 +811,7 @@ class BotService:
                 )
                 self.store.mark_update_done(update_id)
                 return Reply(
-                    "M1NX BOT\nNew Key — Step 2 of 2\n\n"
+                    "M1NX BOT\nNew Key — Step 2 of 3\n\n"
                     "Choose max devices for {}:".format(_format_duration(hours)),
                     devices_markup(hours, self.config.max_devices),
                 )
@@ -749,7 +821,37 @@ class BotService:
                     parts[1], self.config.max_duration_hours
                 )
                 devices = parse_max_devices(parts[2], self.config.max_devices)
-                return self._create_key(update_id, sender_id, hours, devices)
+                self.store.mark_update_done(update_id)
+                return Reply(
+                    "M1NX BOT\nNew Key — Step 3 of 3\n\nChoose key name:",
+                    key_name_markup(hours, devices),
+                )
+
+            if action == "newgo" and len(parts) == 3:
+                hours = parse_duration_hours(
+                    parts[1], self.config.max_duration_hours
+                )
+                devices = parse_max_devices(parts[2], self.config.max_devices)
+                return self._create_key(
+                    update_id, sender_id, hours, devices, DEFAULT_KEY_PREFIX
+                )
+
+            if action == "newpx" and len(parts) == 3:
+                hours = parse_duration_hours(
+                    parts[1], self.config.max_duration_hours
+                )
+                devices = parse_max_devices(parts[2], self.config.max_devices)
+                self.store.mark_update_done(update_id)
+                self._pending_prefixes[pending_key] = {
+                    "hours": hours,
+                    "devices": devices,
+                }
+                return Reply(
+                    "M1NX BOT\nNew Key — Step 3 of 3\n\n"
+                    "Send custom key name (1-16 letters or digits, A-Z 0-9).\n"
+                    "Example: VIP\n\nSend /cancel to cancel.",
+                    custom_name_markup(),
+                )
 
             if action == "keys":
                 self.store.mark_update_done(update_id)
@@ -1086,24 +1188,67 @@ class BotService:
             return "Key was not issued by this bot."
         return "Key already deleted."
 
-    def _handle_new(self, update_id: int, sender_id: int, args: list[str]) -> str:
-        if len(args) not in (1, 2):
+    def _handle_pending_prefix(
+        self,
+        update_id: int,
+        pending_key: tuple[int, int],
+        sender_id: int,
+        raw_text: str,
+    ) -> str:
+        pending = self._pending_prefixes.get(pending_key)
+        if pending is None:
             self.store.mark_update_done(update_id)
-            return "Usage: /new <duration> [max_devices]"
+            return self._home_reply(sender_id)
+        try:
+            prefix = normalize_key_prefix(raw_text)
+        except ValueError as exc:
+            self.store.mark_update_done(update_id)
+            return Reply(
+                "Invalid key name: {}\n"
+                "Send a name with 1-16 letters or digits, or /cancel.".format(exc),
+                custom_name_markup(),
+            )
+        self._pending_prefixes.pop(pending_key, None)
+        return self._create_key(
+            update_id,
+            sender_id,
+            pending["hours"],
+            pending["devices"],
+            prefix,
+        )
+
+    def _handle_new(self, update_id: int, sender_id: int, args: list[str]) -> str:
+        if len(args) not in (1, 2, 3):
+            self.store.mark_update_done(update_id)
+            return "Usage: /new <duration> [max_devices] [name]"
         try:
             hours = parse_duration_hours(args[0], self.config.max_duration_hours)
             devices = parse_max_devices(
-                args[1] if len(args) == 2 else None, self.config.max_devices
+                args[1] if len(args) >= 2 else None, self.config.max_devices
+            )
+            prefix = (
+                normalize_key_prefix(args[2])
+                if len(args) == 3
+                else DEFAULT_KEY_PREFIX
             )
         except ValueError as exc:
             self.store.mark_update_done(update_id)
-            return "Usage: /new <duration> [max_devices]\n{}".format(exc)
-        return self._create_key(update_id, sender_id, hours, devices)
+            return "Usage: /new <duration> [max_devices] [name]\n{}".format(exc)
+        return self._create_key(update_id, sender_id, hours, devices, prefix)
 
     def _create_key(
-        self, update_id: int, sender_id: int, hours: float, devices: int
+        self,
+        update_id: int,
+        sender_id: int,
+        hours: float,
+        devices: int,
+        prefix: str = DEFAULT_KEY_PREFIX,
     ) -> str:
-        candidate = generate_candidate_key()
+        try:
+            candidate = generate_candidate_key(prefix)
+        except ValueError as exc:
+            self.store.mark_update_done(update_id)
+            return "Invalid key name: {}".format(exc)
         self.store.flush()
         if self.legacy is not None:
             (legacy_status, legacy_value), (live_status, live_value) = (

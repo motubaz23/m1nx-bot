@@ -274,6 +274,22 @@ class BotServiceTest(unittest.TestCase):
         self.assertEqual(hours, 168.0)
         self.assertEqual(devices, 3)
 
+    def test_new_accepts_custom_prefix_argument(self):
+        reply = self.service.handle_update(make_update(1, "/new 24 3 vip"))
+        candidate, hours, devices = self.live.create_calls[0]
+        self.assertRegex(candidate, r"^VIP-[0-9A-F]{8}-[0-9A-F]{8}$")
+        self.assertEqual(hours, 24.0)
+        self.assertEqual(devices, 3)
+        self.assertEqual(self.legacy.create_calls[0][0], candidate)
+        self.assertIn("M1NX-LIVE-1", reply)
+
+    def test_normalize_key_prefix_rejects_bad_values(self):
+        self.assertEqual(commands.normalize_key_prefix(" vip "), "VIP")
+        for raw in ("", "   ", "BAD!", "A-B", "A" * 17):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    commands.normalize_key_prefix(raw)
+
     def test_new_rejects_bad_arguments_before_live_call(self):
         cases = [
             (1, "/new 0"),
@@ -281,7 +297,8 @@ class BotServiceTest(unittest.TestCase):
             (3, "/new 24 101"),
             (4, "/new abc"),
             (5, "/new"),
-            (6, "/new 24 1 extra"),
+            (6, "/new 24 1 BAD!"),
+            (7, "/new 24 1 TOOLONGNAME1234567"),
         ]
         for update_id, text in cases:
             with self.subTest(text=text):
@@ -424,10 +441,54 @@ class BotServiceTest(unittest.TestCase):
         self.assertIn("newd:24", duration_callbacks)
         devices = self.service.handle_update(make_callback(2, "newd:24"))
         self.assertIn("Choose max devices", devices)
-        created = self.service.handle_update(make_callback(3, "newv:24:3"))
+        name_menu = self.service.handle_update(make_callback(3, "newv:24:3"))
+        self.assertIn("Choose key name", name_menu)
+        name_callbacks = [
+            b["callback_data"]
+            for row in name_menu.reply_markup["inline_keyboard"]
+            for b in row
+            if "callback_data" in b
+        ]
+        self.assertIn("newgo:24:3", name_callbacks)
+        self.assertIn("newpx:24:3", name_callbacks)
+        created = self.service.handle_update(make_callback(4, "newgo:24:3"))
         self.assertIn("M1NX-LIVE-1", created)
         self.assertEqual(self.live.create_calls[0][1:], (24.0, 3))
         self.assertEqual(self.legacy.create_calls[0][1:], (24.0, 3))
+
+    def test_callback_custom_name_wizard_creates_prefixed_key(self):
+        self.live.returned_key = "VIP-LIVE-1"
+        self.service.handle_update(make_callback(1, "new"))
+        self.service.handle_update(make_callback(2, "newd:12"))
+        self.service.handle_update(make_callback(3, "newv:12:5"))
+        prompt = self.service.handle_update(make_callback(4, "newpx:12:5"))
+        self.assertIn("Send custom key name", prompt)
+        self.assertEqual(self.live.create_calls, [])
+        reply = self.service.handle_update(make_update(5, "vip"))
+        candidate, hours, devices = self.live.create_calls[0]
+        self.assertRegex(candidate, r"^VIP-[0-9A-F]{8}-[0-9A-F]{8}$")
+        self.assertEqual(hours, 12.0)
+        self.assertEqual(devices, 5)
+        self.assertEqual(self.legacy.create_calls[0][0], candidate)
+        self.assertIn("VIP-LIVE-1", reply)
+        self.assertIsNotNone(self.store.get_issued_key("VIP-LIVE-1"))
+        activity = self.store.list_activity(1)
+        self.assertEqual(activity[0]["action"], "create")
+        self.assertEqual(activity[0]["target"], "VIP-LIVE-1")
+
+    def test_custom_name_invalid_keeps_prompt_and_cancel_clears_it(self):
+        self.service.handle_update(make_callback(1, "new"))
+        self.service.handle_update(make_callback(2, "newd:12"))
+        self.service.handle_update(make_callback(3, "newv:12:5"))
+        self.service.handle_update(make_callback(4, "newpx:12:5"))
+        bad = self.service.handle_update(make_update(5, "BAD!"))
+        self.assertIn("Invalid key name", bad)
+        self.assertEqual(self.live.create_calls, [])
+        cancelled = self.service.handle_update(make_update(6, "/cancel"))
+        self.assertIn("cancelled", cancelled)
+        after = self.service.handle_update(make_update(7, "VIP"))
+        self.assertIsNone(after)
+        self.assertEqual(self.live.create_calls, [])
 
     def test_callback_extend_updates_both_systems_and_store(self):
         self.service.handle_update(make_update(1, "/new 24"))
