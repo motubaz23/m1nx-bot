@@ -52,11 +52,22 @@ def main_menu_markup(owner: bool = False) -> dict:
             {"text": "Admin Manager", "callback_data": "admins"},
             {"text": "Settings", "callback_data": "settings"},
         ],
-        [
-            {"text": "Refresh", "callback_data": "home"},
-            {"text": "Help", "callback_data": "help"},
-        ],
     ]
+    if owner:
+        rows.append(
+            [
+                {"text": "Activity Log", "callback_data": "act"},
+                {"text": "Help", "callback_data": "help"},
+            ]
+        )
+        rows.append([{"text": "Refresh", "callback_data": "home"}])
+    else:
+        rows.append(
+            [
+                {"text": "Refresh", "callback_data": "home"},
+                {"text": "Help", "callback_data": "help"},
+            ]
+        )
     return {"inline_keyboard": rows}
 
 
@@ -347,6 +358,28 @@ def admin_remove_confirm_markup(user_id: int) -> dict:
     }
 
 
+def activity_markup(page: int = 0, total_pages: int = 1) -> dict:
+    nav = []
+    if page > 0:
+        nav.append({"text": "Prev", "callback_data": "actp:{}".format(page - 1)})
+    nav.append(
+        {
+            "text": "Page {}/{}".format(page + 1, max(1, total_pages)),
+            "callback_data": "actp:{}".format(page),
+        }
+    )
+    if page < total_pages - 1:
+        nav.append({"text": "Next", "callback_data": "actp:{}".format(page + 1)})
+    rows = [nav]
+    rows.append(
+        [
+            {"text": "Refresh", "callback_data": "act"},
+            {"text": "Home", "callback_data": "home"},
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
 def parse_duration_hours(raw: str, max_hours: float) -> float:
     if not isinstance(raw, str):
         raise ValueError("Duration must be a number, optionally with h or d")
@@ -417,6 +450,7 @@ def help_text(config: Config) -> str:
         "/delete <key> - delete a key created by this bot\n"
         "/cleanup - remove deleted and expired keys\n"
         "/admins - list bot admins\n"
+        "/activity - audit log of key and admin actions (owner only)\n"
         "/addadmin <user_id> - allow another user (owner only)\n"
         "/removeadmin <user_id> - remove a bot admin (owner only)\n"
         "/help - show this help\n\n"
@@ -651,7 +685,13 @@ class BotService:
             return self._handle_keys(update_id, args)
 
         if command == "delete":
-            return self._handle_delete(update_id, args)
+            return self._handle_delete(update_id, sender_id, args)
+
+        if command == "activity":
+            self.store.mark_update_done(update_id)
+            if not self._is_owner(sender_id):
+                return Reply("Owner only.", self._menu(sender_id))
+            return self._activity_page(0)
 
         if command == "cleanup":
             self.store.mark_update_done(update_id)
@@ -715,6 +755,21 @@ class BotService:
                 self.store.mark_update_done(update_id)
                 return self._keys_page(0)
 
+            if action == "act":
+                self.store.mark_update_done(update_id)
+                if not self._is_owner(sender_id):
+                    return Reply("Owner only.", self._menu(sender_id))
+                return self._activity_page(0)
+
+            if action == "actp" and len(parts) == 2:
+                page = int(parts[1])
+                if page < 0:
+                    raise ValueError("bad page")
+                self.store.mark_update_done(update_id)
+                if not self._is_owner(sender_id):
+                    return Reply("Owner only.", self._menu(sender_id))
+                return self._activity_page(page)
+
             if action == "keysp" and len(parts) == 2:
                 page = int(parts[1])
                 if page < 0:
@@ -745,7 +800,7 @@ class BotService:
                 if not math.isfinite(hours) or hours <= 0:
                     self.store.mark_update_done(update_id)
                     return "Invalid duration."
-                return self._bulk_extend(update_id, hours)
+                return self._bulk_extend(update_id, hours, sender_id)
 
             if action == "alldev":
                 self.store.mark_update_done(update_id)
@@ -756,7 +811,7 @@ class BotService:
 
             if action == "alldevs" and len(parts) == 2:
                 devices = parse_max_devices(parts[1], self.config.max_devices)
-                return self._bulk_devices(update_id, devices)
+                return self._bulk_devices(update_id, devices, sender_id)
 
             if action == "allreset":
                 self.store.mark_update_done(update_id)
@@ -779,14 +834,14 @@ class BotService:
                 )
 
             if action == "allok" and len(parts) == 2:
-                return self._bulk_execute(update_id, parts[1])
+                return self._bulk_execute(update_id, parts[1], sender_id)
 
             if action == "clean":
                 self.store.mark_update_done(update_id)
                 return self._cleanup_confirm_reply()
 
             if action == "cleanok":
-                return self._run_cleanup(update_id)
+                return self._run_cleanup(update_id, sender_id)
 
             if action == "admins":
                 self.store.mark_update_done(update_id)
@@ -808,6 +863,7 @@ class BotService:
                     self.store.mark_update_done(update_id)
                     return Reply("Owner only.", self._menu(sender_id))
                 self.store.add_admin(user_id, sender_id)
+                self.store.log_activity(sender_id, "admin_add", str(user_id), "")
                 self.store.mark_update_done(update_id)
                 return Reply(
                     "User {} is now a bot admin.".format(user_id),
@@ -845,6 +901,10 @@ class BotService:
                     self.store.mark_update_done(update_id)
                     return Reply("Owner only.", self._menu(sender_id))
                 removed = self.store.remove_admin(user_id)
+                if removed:
+                    self.store.log_activity(
+                        sender_id, "admin_remove", str(user_id), ""
+                    )
                 self.store.mark_update_done(update_id)
                 text = (
                     "Admin removed."
@@ -881,7 +941,7 @@ class BotService:
                 if not math.isfinite(hours) or hours <= 0:
                     self.store.mark_update_done(update_id)
                     return "Invalid duration."
-                return self._extend_key(update_id, parts[1], hours)
+                return self._extend_key(update_id, parts[1], hours, sender_id)
 
             if action == "dev" and len(parts) == 2:
                 key = parts[1]
@@ -897,13 +957,13 @@ class BotService:
 
             if action == "devs" and len(parts) == 3:
                 devices = parse_max_devices(parts[2], self.config.max_devices)
-                return self._change_devices(update_id, parts[1], devices)
+                return self._change_devices(update_id, parts[1], devices, sender_id)
 
             if action == "reset" and len(parts) == 2:
-                return self._reset_devices(update_id, parts[1])
+                return self._reset_devices(update_id, parts[1], sender_id)
 
             if action == "tog" and len(parts) == 2:
-                return self._toggle_key(update_id, parts[1])
+                return self._toggle_key(update_id, parts[1], sender_id)
 
             if action == "del" and len(parts) == 2:
                 key = parts[1]
@@ -918,7 +978,7 @@ class BotService:
                 )
 
             if action == "delok" and len(parts) == 2:
-                return self._delete_key(update_id, parts[1])
+                return self._delete_key(update_id, parts[1], sender_id)
 
         except (ValueError, TypeError):
             self.store.mark_update_done(update_id)
@@ -929,6 +989,42 @@ class BotService:
 
     def _menu(self, sender_id: int) -> dict:
         return main_menu_markup(self._is_owner(sender_id))
+
+    def _activity_page(self, page: int, page_size: int = 8) -> str:
+        total = self.store.count_activity()
+        if not total:
+            lines = [
+                "M1NX BOT",
+                "Activity Log",
+                "",
+                "No activity recorded yet.",
+            ]
+            return Reply("\n".join(lines), activity_markup(0, 1))
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        page = max(0, min(int(page), total_pages - 1))
+        items = self.store.list_activity(
+            limit=page_size, offset=page * page_size
+        )
+        lines = [
+            "M1NX BOT",
+            "Activity Log",
+            "Page {}/{} ({} entries)".format(page + 1, total_pages, total),
+            "",
+        ]
+        for item in items:
+            stamp = time.strftime(
+                "%Y-%m-%d %H:%M UTC",
+                time.gmtime(int(item["created_at"])),
+            )
+            line = "{} | {} | admin {}".format(
+                stamp, item["action"], item["actor_id"]
+            )
+            if item["target"]:
+                line += " | " + item["target"]
+            if item["detail"]:
+                line += " | " + item["detail"]
+            lines.append(line)
+        return Reply("\n".join(lines), activity_markup(page, total_pages))
 
     def _home_reply(self, sender_id: int) -> str:
         owner = self._is_owner(sender_id)
@@ -965,7 +1061,7 @@ class BotService:
             "Bulk limit: {bulk} keys\n"
             "Auto cleanup: startup + every 30m (24h grace)\n"
             "Timeout rule: unknown result is reported, never retried\n\n"
-            "Commands: /new /keys /delete /cleanup /admins"
+            "Commands: /new /keys /delete /cleanup /admins /activity"
         ).format(
             role=role,
             max_duration=_format_number(self.config.max_duration_hours),
@@ -1100,6 +1196,12 @@ class BotService:
         self.store.record_issued_key(
             key_name, hours, devices, expires, sender_id, expires_at=expires_at
         )
+        self.store.log_activity(
+            sender_id,
+            "create",
+            key_name,
+            "{}h, {} device(s)".format(_format_number(hours), devices),
+        )
         self.store.mark_update_done(update_id)
         LOGGER.info("update=%s action=new outcome=created", update_id)
         lines = [
@@ -1206,11 +1308,13 @@ class BotService:
             return expires_at
         return int(record["created_at"]) + int(float(record["duration_hours"]) * 3600)
 
-    def _handle_delete(self, update_id: int, args: list[str]) -> str:
+    def _handle_delete(
+        self, update_id: int, sender_id: int, args: list[str]
+    ) -> str:
         if len(args) != 1:
             self.store.mark_update_done(update_id)
             return "Usage: /delete <key>"
-        return self._delete_key(update_id, args[0])
+        return self._delete_key(update_id, args[0], sender_id)
 
     def _finish(self, update_id: int, status: str, error: str) -> None:
         if status == "timeout":
@@ -1263,12 +1367,15 @@ class BotService:
         self.store.mark_key_deleted(key_name)
         return "ok", "Key deleted."
 
-    def _delete_key(self, update_id: int, key_name: str) -> str:
+    def _delete_key(
+        self, update_id: int, key_name: str, sender_id: int = 0
+    ) -> str:
         status, message = self._delete_key_core(key_name)
         self._finish(update_id, status, "delete timeout")
         if status == "ok":
+            self.store.log_activity(sender_id, "delete", key_name, "")
             LOGGER.info("update=%s action=delete outcome=deleted", update_id)
-            return Reply(message, main_menu_markup())
+            return Reply(message, main_menu_markup(self._is_owner(sender_id)))
         LOGGER.warning("update=%s action=delete outcome=failed", update_id)
         return message
 
@@ -1350,11 +1457,21 @@ class BotService:
         )
 
     def _extend_key(
-        self, update_id: int, key_name: str, add_hours: float
+        self,
+        update_id: int,
+        key_name: str,
+        add_hours: float,
+        sender_id: int = 0,
     ) -> str:
         status, message = self._extend_key_core(key_name, add_hours)
         self._finish(update_id, status, "extend timeout")
         if status == "ok":
+            self.store.log_activity(
+                sender_id,
+                "extend",
+                key_name,
+                "+{}h".format(_format_number(add_hours)),
+            )
             LOGGER.info("update=%s action=extend outcome=extended", update_id)
             return Reply(message, key_action_markup(key_name))
         LOGGER.warning("update=%s action=extend outcome=failed", update_id)
@@ -1438,11 +1555,21 @@ class BotService:
         )
 
     def _change_devices(
-        self, update_id: int, key_name: str, devices: int
+        self,
+        update_id: int,
+        key_name: str,
+        devices: int,
+        sender_id: int = 0,
     ) -> str:
         status, message = self._change_devices_core(key_name, devices)
         self._finish(update_id, status, "devices timeout")
         if status == "ok":
+            self.store.log_activity(
+                sender_id,
+                "devices",
+                key_name,
+                "max {}".format(devices),
+            )
             LOGGER.info("update=%s action=devices outcome=updated", update_id)
             return Reply(message, key_action_markup(key_name))
         LOGGER.warning("update=%s action=devices outcome=failed", update_id)
@@ -1483,10 +1610,13 @@ class BotService:
             )
         return "ok", "Devices reset in both systems.\nKey: {}".format(key_name)
 
-    def _reset_devices(self, update_id: int, key_name: str) -> str:
+    def _reset_devices(
+        self, update_id: int, key_name: str, sender_id: int = 0
+    ) -> str:
         status, message = self._reset_devices_core(key_name)
         self._finish(update_id, status, "reset timeout")
         if status == "ok":
+            self.store.log_activity(sender_id, "reset_devices", key_name, "")
             LOGGER.info("update=%s action=reset outcome=reset", update_id)
             return Reply(message, key_action_markup(key_name))
         LOGGER.warning("update=%s action=reset outcome=failed", update_id)
@@ -1527,10 +1657,13 @@ class BotService:
             )
         return "ok", "Key toggled in both systems.\nKey: {}".format(key_name)
 
-    def _toggle_key(self, update_id: int, key_name: str) -> str:
+    def _toggle_key(
+        self, update_id: int, key_name: str, sender_id: int = 0
+    ) -> str:
         status, message = self._toggle_key_core(key_name)
         self._finish(update_id, status, "toggle timeout")
         if status == "ok":
+            self.store.log_activity(sender_id, "toggle", key_name, "")
             LOGGER.info("update=%s action=toggle outcome=toggled", update_id)
             return Reply(message, key_action_markup(key_name))
         LOGGER.warning("update=%s action=toggle outcome=failed", update_id)
@@ -1565,7 +1698,9 @@ class BotService:
             )
         return "\n".join(lines)
 
-    def _bulk_extend(self, update_id: int, add_hours: float) -> str:
+    def _bulk_extend(
+        self, update_id: int, add_hours: float, sender_id: int = 0
+    ) -> str:
         records = self._bulk_records()
         if not records:
             self.store.mark_update_done(update_id)
@@ -1586,6 +1721,14 @@ class BotService:
             else:
                 failed.append((key_name, message))
         self._finish(update_id, "timeout" if timed_out else "ok", "bulk extend timeout")
+        self.store.log_activity(
+            sender_id,
+            "bulk_extend",
+            "",
+            "+{}h ok={} failed={}".format(
+                _format_number(add_hours), ok, len(failed)
+            ),
+        )
         LOGGER.info("update=%s action=bulk_extend outcome=done ok=%s", update_id, ok)
         return Reply(
             self._bulk_summary(
@@ -1594,10 +1737,12 @@ class BotService:
                 failed,
                 timed_out,
             ),
-            main_menu_markup(),
+            main_menu_markup(self._is_owner(sender_id)),
         )
 
-    def _bulk_devices(self, update_id: int, devices: int) -> str:
+    def _bulk_devices(
+        self, update_id: int, devices: int, sender_id: int = 0
+    ) -> str:
         records = self._bulk_records()
         if not records:
             self.store.mark_update_done(update_id)
@@ -1618,15 +1763,23 @@ class BotService:
             else:
                 failed.append((key_name, message))
         self._finish(update_id, "timeout" if timed_out else "ok", "bulk devices timeout")
+        self.store.log_activity(
+            sender_id,
+            "bulk_devices",
+            "",
+            "max {} ok={} failed={}".format(devices, ok, len(failed)),
+        )
         LOGGER.info("update=%s action=bulk_devices outcome=done ok=%s", update_id, ok)
         return Reply(
             self._bulk_summary(
                 "Devices all -> {}".format(devices), ok, failed, timed_out
             ),
-            main_menu_markup(),
+            main_menu_markup(self._is_owner(sender_id)),
         )
 
-    def _bulk_execute(self, update_id: int, action: str) -> str:
+    def _bulk_execute(
+        self, update_id: int, action: str, sender_id: int = 0
+    ) -> str:
         cores = {
             "reset": (self._reset_devices_core, "Reset all devices"),
             "tog": (self._toggle_key_core, "Toggle all"),
@@ -1656,12 +1809,18 @@ class BotService:
             else:
                 failed.append((key_name, message))
         self._finish(update_id, "timeout" if timed_out else "ok", "bulk action timeout")
+        self.store.log_activity(
+            sender_id,
+            "bulk_" + action,
+            "",
+            "ok={} failed={}".format(ok, len(failed)),
+        )
         LOGGER.info(
             "update=%s action=bulk_%s outcome=done ok=%s", update_id, action, ok
         )
         return Reply(
             self._bulk_summary(label, ok, failed, timed_out),
-            main_menu_markup(),
+            main_menu_markup(self._is_owner(sender_id)),
         )
 
     def _cleanup_counts(self):
@@ -1692,11 +1851,11 @@ class BotService:
     def _cleanup_reply(self) -> str:
         return self._cleanup_confirm_reply()
 
-    def _run_cleanup(self, update_id: int) -> str:
+    def _run_cleanup(self, update_id: int, sender_id: int = 0) -> str:
         inactive, deleted, expired = self._cleanup_counts()
         if not inactive:
             self.store.mark_update_done(update_id)
-            return Reply("Nothing to clean up.", main_menu_markup())
+            return Reply("Nothing to clean up.", main_menu_markup(self._is_owner(sender_id)))
         remote_ok = 0
         remote_failed = 0
         for record in inactive:
@@ -1713,6 +1872,12 @@ class BotService:
         removed = self.store.purge_keys(
             [record["key_name"] for record in inactive]
         )
+        self.store.log_activity(
+            sender_id,
+            "cleanup",
+            "",
+            "removed={} remote_failed={}".format(removed, remote_failed),
+        )
         self.store.mark_update_done(update_id)
         LOGGER.info(
             "update=%s action=cleanup outcome=done removed=%s", update_id, removed
@@ -1721,7 +1886,7 @@ class BotService:
             "Removed {} key(s).\nRemote deletes: {} ok, {} failed.".format(
                 removed, remote_ok, remote_failed
             ),
-            main_menu_markup(),
+            main_menu_markup(self._is_owner(sender_id)),
         )
 
     def _admins_reply(self, sender_id: int) -> str:
@@ -1765,6 +1930,7 @@ class BotService:
                 self._menu(sender_id),
             )
         self.store.add_admin(user_id, sender_id)
+        self.store.log_activity(sender_id, "admin_add", str(user_id), "")
         LOGGER.info("update=%s action=addadmin outcome=added", update_id)
         return Reply(
             "User {} is now a bot admin.".format(user_id),
@@ -1783,6 +1949,10 @@ class BotService:
         if user_id in self.config.telegram_admin_ids:
             return Reply("Cannot remove a config owner.", self._menu(sender_id))
         removed = self.store.remove_admin(user_id)
+        if removed:
+            self.store.log_activity(
+                sender_id, "admin_remove", str(user_id), ""
+            )
         return Reply(
             "Admin removed." if removed else "That user is not a bot admin.",
             self._menu(sender_id),

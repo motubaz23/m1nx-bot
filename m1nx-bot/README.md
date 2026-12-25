@@ -21,9 +21,10 @@ Owners are listed in the config file and always keep access. Bot admins live in 
 - Bulk Actions: extend, change devices, reset devices, toggle or delete every active key. Up to 25 active keys per bulk run. Reset all, toggle all and delete all ask for confirmation.
 - Cleanup: deletes expired keys from both systems and removes deleted and expired rows from the bot database.
 - Admin Manager: list owners and bot admins, add one, or remove one. Owners get add and remove controls; other admins get a read-only view.
+- Activity Log (owner only): paginated audit trail of who created, extended, changed devices, reset, toggled, deleted, bulk-processed or cleaned up keys, plus admin add/remove events. Each row shows UTC time, action, admin Telegram ID and key details.
 - Settings: shows the active limits, bulk limit, cleanup schedule and timeout rule.
 
-Text commands remain available: `/start`, `/admin`, `/help`, `/new <duration> [max_devices]`, `/keys [limit]`, `/delete <key>`, `/cleanup`, `/admins`, `/addadmin <user_id>`, `/removeadmin <user_id>`.
+Text commands remain available: `/start`, `/admin`, `/help`, `/new <duration> [max_devices]`, `/keys [limit]`, `/delete <key>`, `/cleanup`, `/admins`, `/activity`, `/addadmin <user_id>`, `/removeadmin <user_id>`.
 
 Cleanup also runs on its own. At startup, and every 30 minutes after that, the bot removes local rows that expired or were deleted more than 24 hours ago. Auto cleanup makes no network calls.
 

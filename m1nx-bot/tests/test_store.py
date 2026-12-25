@@ -96,6 +96,15 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.count_expiring_within(3600), 1)
         self.assertEqual(self.store.count_expiring_within(86400), 2)
 
+    def test_activity_log_persists_and_orders_newest_first(self):
+        self.store.log_activity(111, "create", "M1NX-A", "24h")
+        self.store.log_activity(222, "delete", "M1NX-A", "")
+        self.assertEqual(self.store.count_activity(), 2)
+        rows = self.store.list_activity(limit=10)
+        self.assertEqual([row["actor_id"] for row in rows], [222, 111])
+        self.assertEqual(rows[1]["target"], "M1NX-A")
+        self.assertEqual(len(self.store.list_activity(limit=1, offset=1)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

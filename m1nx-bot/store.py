@@ -38,6 +38,18 @@ CREATE TABLE IF NOT EXISTS admins (
     added_by INTEGER NOT NULL,
     created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_activity_created
+    ON activity(created_at DESC, id DESC);
 """
 
 
@@ -363,6 +375,40 @@ class Store:
             "ORDER BY created_at ASC, user_id ASC"
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def log_activity(
+        self, actor_id: int, action: str, target: str = "", detail: str = ""
+    ) -> None:
+        now = int(time.time())
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO activity(actor_id, action, target, detail, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    int(actor_id),
+                    str(action),
+                    str(target),
+                    str(detail)[:200],
+                    now,
+                ),
+            )
+        self._after_mutation()
+
+    def list_activity(
+        self, limit: int = 10, offset: int = 0
+    ) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT actor_id, action, target, detail, created_at FROM activity "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (int(limit), max(0, int(offset))),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_activity(self) -> int:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS total FROM activity"
+        ).fetchone()
+        return int(row["total"])
 
     def get_meta(self, key: str, default: str | None = None) -> str | None:
         row = self.conn.execute(

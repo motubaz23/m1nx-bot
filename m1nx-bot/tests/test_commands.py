@@ -835,6 +835,61 @@ class BotServiceTest(unittest.TestCase):
         self.assertIn("Max devices: 3", reply)
         self.assertIn("Issued by: 123", reply)
 
+    def test_activity_log_records_who_did_which_action(self):
+        self.store.add_admin(888, 123)
+        self.service.handle_update(make_update(1, "/new 24", sender=888))
+        self.service.handle_update(
+            make_callback(2, "extd:M1NX-LIVE-1:24", sender=888)
+        )
+        self.service.handle_update(
+            make_callback(3, "delok:M1NX-LIVE-1", sender=888)
+        )
+        rows = self.store.list_activity()
+        self.assertEqual(
+            [(row["action"], row["actor_id"], row["target"]) for row in rows],
+            [
+                ("delete", 888, "M1NX-LIVE-1"),
+                ("extend", 888, "M1NX-LIVE-1"),
+                ("create", 888, "M1NX-LIVE-1"),
+            ],
+        )
+
+    def test_activity_panel_is_owner_only_and_paginates(self):
+        self.store.add_admin(888, 123)
+        self.service.handle_update(make_update(1, "/new 24", sender=888))
+        denied = self.service.handle_update(
+            make_callback(2, "act", sender=888)
+        )
+        self.assertIn("Owner only.", denied)
+        home = self.service.handle_update(make_update(3, "/start", sender=123))
+        callbacks = [
+            button.get("callback_data")
+            for row in home.reply_markup["inline_keyboard"]
+            for button in row
+            if "callback_data" in button
+        ]
+        self.assertIn("act", callbacks)
+        for index in range(9):
+            self.store.log_activity(888, "extend", "M1NX-LIVE-1", "+24h")
+        page0 = self.service.handle_update(make_callback(4, "act", sender=123))
+        self.assertIn("Activity Log", page0)
+        self.assertIn("Page 1/2", page0)
+        self.assertNotIn("create", page0)
+        self.assertNotIn("Page 2/2", page0)
+        page1 = self.service.handle_update(
+            make_callback(5, "actp:1", sender=123)
+        )
+        self.assertIn("Page 2/2", page1)
+        self.assertIn("admin 888", page1)
+        self.assertIn("create", page1)
+
+    def test_admin_add_and_remove_are_logged(self):
+        self.service.handle_update(make_update(1, "/addadmin 777"))
+        self.service.handle_update(make_update(2, "/removeadmin 777"))
+        actions = [row["action"] for row in self.store.list_activity()]
+        self.assertIn("admin_add", actions)
+        self.assertIn("admin_remove", actions)
+
 
 if __name__ == "__main__":
     unittest.main()
