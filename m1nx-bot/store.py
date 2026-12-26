@@ -304,6 +304,36 @@ class Store:
         ).fetchone()
         return int(row["total"])
 
+    def list_expired_keys(
+        self, limit: int = 10, now: int | None = None, offset: int = 0
+    ) -> list[dict]:
+        moment = int(time.time()) if now is None else int(now)
+        rows = self.conn.execute(
+            "SELECT key_name, duration_hours, max_devices, expires_formatted, "
+            "expires_at, issued_by, created_at, deleted_at FROM issued_keys "
+            "WHERE deleted_at IS NULL AND ("
+            "expires_at > 0 AND expires_at <= ? OR "
+            "expires_at = 0 AND "
+            "created_at + CAST(duration_hours * 3600 AS INTEGER) <= ?) "
+            "ORDER BY (CASE WHEN expires_at = 0 "
+            "THEN created_at + CAST(duration_hours * 3600 AS INTEGER) "
+            "ELSE expires_at END) DESC, id DESC LIMIT ? OFFSET ?",
+            (moment, moment, int(limit), max(0, int(offset))),
+        ).fetchall()
+        return [self._issued_row(row) for row in rows]
+
+    def count_expired_keys(self, now: int | None = None) -> int:
+        moment = int(time.time()) if now is None else int(now)
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS total FROM issued_keys "
+            "WHERE deleted_at IS NULL AND ("
+            "expires_at > 0 AND expires_at <= ? OR "
+            "expires_at = 0 AND "
+            "created_at + CAST(duration_hours * 3600 AS INTEGER) <= ?)",
+            (moment, moment),
+        ).fetchone()
+        return int(row["total"])
+
     def purge_keys(self, key_names) -> int:
         names = [str(name) for name in key_names]
         if not names:

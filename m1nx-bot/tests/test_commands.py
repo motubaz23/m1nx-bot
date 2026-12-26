@@ -706,6 +706,60 @@ class BotServiceTest(unittest.TestCase):
         self.assertNotIn("M1NX-OLD", reply)
         self.assertNotIn("M1NX-GONE", reply)
 
+    def test_expired_keys_page_lists_expired_and_offers_extend(self):
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-ACTIVE", 24, 1, "", 123, expires_at=now + 3600
+        )
+        self.store.record_issued_key(
+            "M1NX-OLD", 24, 2, "", 123, expires_at=now - 120
+        )
+        self.store.record_issued_key(
+            "M1NX-GONE", 24, 1, "", 123, expires_at=now - 60
+        )
+        self.store.mark_key_deleted("M1NX-GONE")
+        page = self.service.handle_update(make_callback(1, "expired"))
+        self.assertIn("Expired Keys (1)", page)
+        self.assertIn("M1NX-OLD", page)
+        self.assertNotIn("M1NX-ACTIVE", page)
+        self.assertNotIn("M1NX-GONE", page)
+        callbacks = [
+            b["callback_data"]
+            for row in page.reply_markup["inline_keyboard"]
+            for b in row
+            if "callback_data" in b
+        ]
+        self.assertIn("ext:M1NX-OLD", callbacks)
+        self.assertIn("key:M1NX-OLD", callbacks)
+        text = self.service.handle_update(make_update(2, "/expired"))
+        self.assertIn("M1NX-OLD", text)
+
+    def test_extend_expired_key_reactivates_it(self):
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-OLD", 24, 2, "", 123, expires_at=now - 7200
+        )
+        menu = self.service.handle_update(make_callback(1, "ext:M1NX-OLD"))
+        self.assertIn("Extend M1NX-OLD", menu)
+        reply = self.service.handle_update(
+            make_callback(2, "extd:M1NX-OLD:24")
+        )
+        self.assertIn("extended", reply.lower())
+        self.assertEqual(self.live_admin.renew_calls, [("M1NX-OLD", 24.0)])
+        self.assertEqual(self.legacy.delete_calls, ["M1NX-OLD"])
+        self.assertEqual(self.legacy.create_calls[-1][0], "M1NX-OLD")
+        self.assertEqual(self.legacy.create_calls[-1][2], 2)
+        record = self.store.get_issued_key("M1NX-OLD")
+        self.assertGreater(record["expires_at"], now)
+        self.assertEqual(record["duration_hours"], 48.0)
+        active = self.store.list_active_keys(limit=10, now=now)
+        self.assertEqual([item["key_name"] for item in active], ["M1NX-OLD"])
+        self.assertEqual(self.store.count_expired_keys(now=now), 0)
+
+    def test_expired_keys_page_empty(self):
+        reply = self.service.handle_update(make_callback(1, "expired"))
+        self.assertEqual(reply, "No expired keys.")
+
     def test_bulk_delete_requires_confirm_and_deletes_all_active(self):
         now = int(time.time())
         self.store.record_issued_key(

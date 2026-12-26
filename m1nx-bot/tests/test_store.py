@@ -96,6 +96,29 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.count_expiring_within(3600), 1)
         self.assertEqual(self.store.count_expiring_within(86400), 2)
 
+    def test_expired_keys_query_pagination_and_count(self):
+        import time
+
+        now = int(time.time())
+        self.store.record_issued_key(
+            "M1NX-OLD1", 24, 1, "", 99, expires_at=now - 3600
+        )
+        self.store.record_issued_key(
+            "M1NX-OLD2", 24, 1, "", 99, expires_at=now - 60
+        )
+        self.store.record_issued_key(
+            "M1NX-NEW", 24, 1, "", 99, expires_at=now + 7200
+        )
+        self.store.record_issued_key(
+            "M1NX-DEL", 24, 1, "", 99, expires_at=now - 120
+        )
+        self.store.mark_key_deleted("M1NX-DEL")
+        self.assertEqual(self.store.count_expired_keys(now=now), 2)
+        first = self.store.list_expired_keys(limit=1, offset=0, now=now)
+        second = self.store.list_expired_keys(limit=1, offset=1, now=now)
+        self.assertEqual([item["key_name"] for item in first], ["M1NX-OLD2"])
+        self.assertEqual([item["key_name"] for item in second], ["M1NX-OLD1"])
+
     def test_activity_log_persists_and_orders_newest_first(self):
         self.store.log_activity(111, "create", "M1NX-A", "24h")
         self.store.log_activity(222, "delete", "M1NX-A", "")

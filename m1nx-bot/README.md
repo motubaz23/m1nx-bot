@@ -14,9 +14,10 @@ Owners are listed in the config file and always keep access. Bot admins live in 
 
 `/start` opens the main admin panel. Every panel button edits the same message in place, so the chat stays clean and navigation never piles up stale replies.
 
-- Dashboard: role badge, active key count, keys expiring within 24 hours, owner and admin counts.
+- Dashboard: role badge, active and expired key counts, keys expiring within 24 hours, owner and admin counts.
 - Create Key: pick a duration, a device count, and a key name from preset buttons. The default name is `M1NX`; choose Custom name to type any 1-16 letter or digit prefix (for example `VIP` produces `VIP-XXXXXXXX-XXXXXXXX`). The result shows the key with a one-click Copy key button.
 - Active Keys: paginated active keys only, soonest expiry first. Deleted and expired keys do not appear.
+- Expired Keys: paginated expired keys newest-expired first, with Copy, Extend, and Manage buttons. Extend reactivates the key on live and legacy from the current time plus the chosen hours. Auto cleanup removes expired rows after 24 hours, so extend within that window.
 - Key Details: status, duration, max devices, expiry, created time, issuer, plus copy, extend, change max devices, reset devices, toggle on/off, delete, and home buttons. Delete asks for confirmation.
 - Bulk Actions: extend, change devices, reset devices, toggle or delete every active key. Up to 25 active keys per bulk run. Reset all, toggle all and delete all ask for confirmation.
 - Cleanup: deletes expired keys from both systems and removes deleted and expired rows from the bot database.
@@ -24,7 +25,7 @@ Owners are listed in the config file and always keep access. Bot admins live in 
 - Activity Log (owner only): paginated audit trail of who created, extended, changed devices, reset, toggled, deleted, bulk-processed or cleaned up keys, plus admin add/remove events. Each row shows UTC time, action, admin Telegram ID and key details.
 - Settings: shows the active limits, bulk limit, cleanup schedule and timeout rule.
 
-Text commands remain available: `/start`, `/admin`, `/help`, `/new <duration> [max_devices] [name]`, `/cancel`, `/keys [limit]`, `/delete <key>`, `/cleanup`, `/admins`, `/activity`, `/addadmin <user_id>`, `/removeadmin <user_id>`.
+Text commands remain available: `/start`, `/admin`, `/help`, `/new <duration> [max_devices] [name]`, `/cancel`, `/keys [limit]`, `/expired`, `/delete <key>`, `/cleanup`, `/admins`, `/activity`, `/addadmin <user_id>`, `/removeadmin <user_id>`.
 
 Cleanup also runs on its own. At startup, and every 30 minutes after that, the bot removes local rows that expired or were deleted more than 24 hours ago. Auto cleanup makes no network calls.
 

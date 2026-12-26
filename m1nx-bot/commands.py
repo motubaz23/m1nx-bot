@@ -47,29 +47,27 @@ def main_menu_markup(owner: bool = False) -> dict:
             {"text": "Active Keys", "callback_data": "keys"},
         ],
         [
+            {"text": "Expired Keys", "callback_data": "expired"},
             {"text": "Bulk Actions", "callback_data": "all"},
-            {"text": "Cleanup", "callback_data": "clean"},
         ],
         [
+            {"text": "Cleanup", "callback_data": "clean"},
             {"text": "Admin Manager", "callback_data": "admins"},
+        ],
+        [
             {"text": "Settings", "callback_data": "settings"},
+            {"text": "Help", "callback_data": "help"},
         ],
     ]
     if owner:
         rows.append(
             [
                 {"text": "Activity Log", "callback_data": "act"},
-                {"text": "Help", "callback_data": "help"},
-            ]
-        )
-        rows.append([{"text": "Refresh", "callback_data": "home"}])
-    else:
-        rows.append(
-            [
                 {"text": "Refresh", "callback_data": "home"},
-                {"text": "Help", "callback_data": "help"},
             ]
         )
+    else:
+        rows.append([{"text": "Refresh", "callback_data": "home"}])
     return {"inline_keyboard": rows}
 
 
@@ -258,14 +256,58 @@ def keys_markup(items: list[dict], page: int = 0, total_pages: int = 1) -> dict:
         rows.append(nav)
     rows.append(
         [
+            {"text": "Expired keys", "callback_data": "expired"},
             {"text": "Bulk Actions", "callback_data": "all"},
+        ]
+    )
+    rows.append(
+        [
+            {"text": "New key", "callback_data": "new"},
+            {"text": "Home", "callback_data": "home"},
+        ]
+    )
+    rows.append([{"text": "Help", "callback_data": "help"}])
+    return {"inline_keyboard": rows}
+
+
+def expired_markup(items: list[dict], page: int = 0, total_pages: int = 1) -> dict:
+    rows = []
+    for item in items:
+        key = item["key_name"]
+        rows.append(
+            [
+                {"text": "Copy", "copy_text": {"text": key}},
+                {"text": "Extend", "callback_data": "ext:" + key},
+                {"text": "Manage", "callback_data": "key:" + key},
+            ]
+        )
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(
+                {"text": "Prev", "callback_data": "expp:{}".format(page - 1)}
+            )
+        nav.append(
+            {
+                "text": "Page {}/{}".format(page + 1, total_pages),
+                "callback_data": "expp:{}".format(page),
+            }
+        )
+        if page < total_pages - 1:
+            nav.append(
+                {"text": "Next", "callback_data": "expp:{}".format(page + 1)}
+            )
+        rows.append(nav)
+    rows.append(
+        [
+            {"text": "Active keys", "callback_data": "keys"},
             {"text": "New key", "callback_data": "new"},
         ]
     )
     rows.append(
         [
+            {"text": "Refresh", "callback_data": "expired"},
             {"text": "Home", "callback_data": "home"},
-            {"text": "Help", "callback_data": "help"},
         ]
     )
     return {"inline_keyboard": rows}
@@ -496,6 +538,7 @@ def help_text(config: Config) -> str:
         "  example: /new 24 1 VIP\n"
         "/cancel - cancel a pending custom key name\n"
         "/keys [limit] - list active keys created by this bot (1-30)\n"
+        "/expired - list expired keys that can be extended\n"
         "/delete <key> - delete a key created by this bot\n"
         "/cleanup - remove deleted and expired keys\n"
         "/admins - list bot admins\n"
@@ -753,6 +796,10 @@ class BotService:
         if command == "keys":
             return self._handle_keys(update_id, args)
 
+        if command == "expired":
+            self.store.mark_update_done(update_id)
+            return self._expired_page(0)
+
         if command == "delete":
             return self._handle_delete(update_id, sender_id, args)
 
@@ -856,6 +903,17 @@ class BotService:
             if action == "keys":
                 self.store.mark_update_done(update_id)
                 return self._keys_page(0)
+
+            if action == "expired":
+                self.store.mark_update_done(update_id)
+                return self._expired_page(0)
+
+            if action == "expp" and len(parts) == 2:
+                page = int(parts[1])
+                if page < 0:
+                    raise ValueError("bad page")
+                self.store.mark_update_done(update_id)
+                return self._expired_page(page)
 
             if action == "act":
                 self.store.mark_update_done(update_id)
@@ -1132,6 +1190,7 @@ class BotService:
         owner = self._is_owner(sender_id)
         role = "Owner" if owner else "Admin"
         active = self.store.count_active_keys()
+        expired = self.store.count_expired_keys()
         expiring = self.store.count_expiring_within(86400)
         admins = len(self.store.list_admins())
         owners = len(self.config.telegram_admin_ids)
@@ -1140,12 +1199,14 @@ class BotService:
             "Admin Control Panel\n\n"
             "Role: {role}\n"
             "Active keys: {active}\n"
+            "Expired keys: {expired}\n"
             "Expiring in 24h: {expiring}\n"
             "Owners: {owners} | Bot admins: {admins}\n\n"
             "Choose an action below."
         ).format(
             role=role,
             active=active,
+            expired=expired,
             expiring=expiring,
             owners=owners,
             admins=admins,
@@ -1420,6 +1481,34 @@ class BotService:
             lines.append("   " + detail)
         lines.extend(["", "Select a key to manage."])
         return Reply("\n".join(lines), keys_markup(items, page, total_pages))
+
+    def _expired_page(self, page: int, page_size: int = 5) -> str:
+        total = self.store.count_expired_keys()
+        if not total:
+            return Reply("No expired keys.", main_menu_markup())
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        page = max(0, min(int(page), total_pages - 1))
+        items = self.store.list_expired_keys(
+            limit=page_size, offset=page * page_size
+        )
+        if not items:
+            return Reply("No expired keys.", main_menu_markup())
+        lines = [
+            "M1NX BOT",
+            "Expired Keys ({})".format(total),
+            "Page {}/{}".format(page + 1, total_pages),
+            "",
+        ]
+        for index, item in enumerate(items, start=page * page_size + 1):
+            lines.append("{}. {}".format(index, item["key_name"]))
+            detail = "expired {} | devices {} | {}h".format(
+                item["expires_formatted"] or _format_expiry(self._expiry_epoch(item)),
+                item["max_devices"],
+                _format_number(item["duration_hours"]),
+            )
+            lines.append("   " + detail)
+        lines.extend(["", "Tap Extend to add time and reactivate."])
+        return Reply("\n".join(lines), expired_markup(items, page, total_pages))
 
     def _key_menu_reply(self, key_name: str) -> str:
         record = self.store.get_issued_key(key_name)
