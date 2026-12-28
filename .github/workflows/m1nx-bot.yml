@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: m1nx-owner-bot
@@ -78,4 +79,13 @@ jobs:
           PY
           python3 m1nx-bot/bot.py --init-only --config "$CONFIG_PATH" --data-dir "$CHECK_DIR"
           python3 m1nx-bot/bot.py --once --github-state --config "$CONFIG_PATH" --data-dir "$DATA_DIR"
-          python3 m1nx-bot/bot.py --github-state --config "$CONFIG_PATH" --data-dir "$DATA_DIR"
+          set +e
+          timeout --preserve-status --signal=INT --kill-after=30s 20400 \
+            python3 m1nx-bot/bot.py --github-state --config "$CONFIG_PATH" --data-dir "$DATA_DIR"
+          bot_status=$?
+          set -e
+          exit "$bot_status"
+      - name: Queue next owner bot run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run m1nx-bot.yml --ref main -R "${{ github.repository }}"

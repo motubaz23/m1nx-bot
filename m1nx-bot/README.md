@@ -89,7 +89,7 @@ The bot opens no inbound port. It stores its SQLite database, log file and PID f
 
 ## GitHub Actions
 
-The workflow `.github/workflows/m1nx-bot.yml` runs the bot on a GitHub-hosted runner. A job stays up for up to 350 minutes, and the concurrency group starts the next job when the runner ends. A scheduled run starts every 5 minutes, and a manual `workflow_dispatch` starts one at once.
+The workflow `.github/workflows/m1nx-bot.yml` runs the bot on a GitHub-hosted runner. Each job runs the bot for up to 340 minutes. When that limit is reached, `timeout` sends `SIGINT` so the bot shuts down cleanly and flushes state. The last step then dispatches the next run into the concurrency group, so the next job starts as soon as the current one finishes. The workflow needs `actions: write` for that handoff. A scheduled run every 5 minutes and a manual `workflow_dispatch` remain available as fallbacks. Do not rely on the schedule alone to fill the gap after a long run: GitHub often delays or skips those triggers while a run is active.
 
 Add these repository secrets under Settings, Secrets and variables, Actions:
 
@@ -103,7 +103,7 @@ Add these repository secrets under Settings, Secrets and variables, Actions:
 - `LIVE_ADMIN_PASSWORD`
 - `STATE_ENCRYPTION_KEY`, at least 32 characters, for example from `python3 -c "import secrets; print(secrets.token_hex(32))"`
 
-The workflow builds a temporary `0600` config from the secrets, checks it, runs one poll, then starts the bot with `--github-state`.
+The workflow builds a temporary `0600` config from the secrets, checks it, runs one poll, starts the bot with `--github-state`, and queues its successor before exiting. If the bot exits with an error, the handoff step is skipped so a failing loop cannot spin.
 
 With `--github-state` the bot encrypts its SQLite database before uploading it to `state/bot-state.enc` through the GitHub Contents API. The file holds the key records, the admin list and the Telegram offset. Local state changes are batched and uploaded once per update, after the reply is sent. Because only the encrypted blob goes to the repository, the repository can stay public: tokens and the encryption key stay in Actions Secrets.
 
